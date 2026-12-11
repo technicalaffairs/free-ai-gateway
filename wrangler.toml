@@ -1,3 +1,16 @@
 name = "free-ai-gateway"
 main = "worker.js"
 compatibility_date = "2026-12-11"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "free-ai-gateway-db"
+database_id = "9d5f3dda-a9e7-474f-ae8e-1804977ebdea"
+
+[ai]
+binding = "AI"
+
+
+
+
+
