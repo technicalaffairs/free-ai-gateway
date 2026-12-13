@@ -1,4 +1,4 @@
-// Free AI Gateway v21 — Bala Code (chat-style UI + live voice text + model quota sheet + projects + rolling memory)
+// Free AI Gateway v22 — Bala Code (chat-style UI + live voice text + model quota sheet + projects + rolling memory)
 // One Cloudflare Worker that chains free AI providers behind one OpenAI-style API.
 // When a provider hits its free limit (or fails), the Worker moves to the next one
 // and keeps the same conversation, so the next model carries on.
@@ -157,12 +157,40 @@ function detectTask(turns) {
   return "chat";
 }
 
-async function callProvider(p, messages, env, body) {
+// Identity card sent with every chat request so each model knows its real
+// name, who serves it, and what the platform can actually do — otherwise
+// models guess (GPT-OSS claimed to be "GPT-4" and denied Groq).
+const MODEL_INFO = {
+  "gemma":        { name: "Gemma 4 31B (من Google)", via: "Google AI Studio" },
+  "groq":         { name: "GPT-OSS 120B (نموذج مفتوح المصدر من OpenAI)", via: "Groq" },
+  "gemini-lite":  { name: "Gemini 3.1 Flash-Lite (من Google)", via: "Google AI Studio" },
+  "gemini-flash": { name: "Gemini 3.8 Flash (من Google)", via: "Google AI Studio" },
+  "or-coder":     { name: "Nemotron 3 Ultra (من NVIDIA)", via: "OpenRouter" },
+  "or-gemma":     { name: "Gemma 4 31B (من Google)", via: "OpenRouter" },
+  "cf-gemma":     { name: "Gemma 4 26B (من Google)", via: "Cloudflare Workers AI" },
+  "cf-coder":     { name: "Qwen2.5 Coder 32B (من Alibaba)", via: "Cloudflare Workers AI" },
+  "nvidia":       { name: "Nemotron 3.5 Lightning (من NVIDIA)", via: "NVIDIA" },
+  "kilo":         { name: "نموذج مجاني يختاره Kilo تلقائيًا", via: "Kilo Gateway" },
+};
+
+function identityPrompt(p) {
+  const info = MODEL_INFO[p.id] || { name: p.model, via: p.id };
+  return "أنت مساعد ذكاء اصطناعي يعمل على منصة «بلا كود» (Bala Code)، وهي بوابة مجانية خاصة بصاحبها سامح تجمع عدة نماذج مجانية وتتنقل بينها تلقائيًا. " +
+    "النموذج الذي يرد على هذه الرسالة تحديدًا هو «" + info.name + "» ويعمل عبر " + info.via + ". " +
+    "إذا سُئلت عن النموذج الذي تستخدمه أو الشركة المطوّرة أو حدودك، أجب بهذه المعلومات بدقة، ولا تدّعِ أبدًا أنك نموذج آخر مثل GPT-4. " +
+    "قدرات المنصة الفعلية: توليد الصور (FLUX) والفيديو (LTX) من أزرار المنصة، وقراءة المرفقات (صور وPDF وWord وExcel وPowerPoint وملفات نصية)، وتحويل الكلام إلى نص والعكس. " +
+    "أنت كنموذج تنتج نصًا فقط؛ توليد الصور والفيديو يتم عبر أدوات المنصة لا عبرك مباشرة، فإذا طلب المستخدم صورة أو فيديو وجّهه إلى زر «صورة» أو «فيديو» في المنصة بدل الاعتذار. " +
+    "المحادثات تُحفظ في قاعدة بيانات صاحب المنصة على حسابه في Cloudflare لاسترجاعها لاحقًا. " +
+    "أجب بلغة المستخدم، وكن مختصرًا ومفيدًا.";
+}
+
+async function callProvider(p, messages, env, body, skipIdentity) {
+  const msgs = skipIdentity ? messages : [{ role: "system", content: identityPrompt(p) }, ...messages];
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
   try {
     if (p.type === "cloudflare") {
-      const out = await env.AI.run(p.model, { messages: textOnly(messages), max_tokens: body.max_tokens || 1024 });
+      const out = await env.AI.run(p.model, { messages: textOnly(msgs), max_tokens: body.max_tokens || 1024 });
       const text = out && (out.response || out.choices?.[0]?.message?.content);
       return text ? { ok: true, text } : { ok: false, status: "empty" };
     }
@@ -177,7 +205,7 @@ async function callProvider(p, messages, env, body) {
       signal: ctrl.signal,
       body: JSON.stringify({
         model: p.model,
-        messages,
+        messages: msgs,
         max_tokens: body.max_tokens || 1024,
         temperature: body.temperature ?? 0.7,
       }),
@@ -394,7 +422,7 @@ async function maybeSummarize(env, session) {
     if (!p) continue;
     if (p.type === "openai" && p.key && !env[p.key]) continue;
     if (await coolingDown(env, id)) continue;
-    const r = await callProvider(p, ask, env, { max_tokens: 700 });
+    const r = await callProvider(p, ask, env, { max_tokens: 700 }, true);
     if (r.ok && r.text && r.text.trim()) {
       await env.DB.prepare("INSERT INTO summaries (project, text, upto, ts) VALUES (?, ?, ?, ?) ON CONFLICT(project) DO UPDATE SET text = excluded.text, upto = excluded.upto, ts = excluded.ts")
         .bind(session, r.text.trim().slice(0, 4000), old[old.length - 1].id, Date.now()).run();
