@@ -1,4 +1,4 @@
-// Free AI Gateway v23 — Bala Code (chat-style UI + live voice text + model quota sheet + projects + rolling memory)
+// Free AI Gateway v24 — Bala Code (chat-style UI + live voice text + model quota sheet + projects + rolling memory)
 // One Cloudflare Worker that chains free AI providers behind one OpenAI-style API.
 // When a provider hits its free limit (or fails), the Worker moves to the next one
 // and keeps the same conversation, so the next model carries on.
@@ -30,7 +30,7 @@ const PROVIDERS = [
   { id: "cf-coder",    type: "cloudflare",                                                                                                   model: "@cf/qwen/qwen2.5-coder-32b-instruct", tasks: ["code"],          dailyLimit: 100 },
   { id: "nvidia",      type: "openai", url: "https://integrate.api.nvidia.com/v1/chat/completions",                    key: "NVIDIA_KEY",     model: "nvidia/nemotron-3.5-lightning-30b-a3b",          tasks: ["chat", "code"],         dailyLimit: 5000 },
   { id: "kilo",        type: "openai", url: "https://api.kilo.ai/api/gateway/chat/completions",                        key: null,             model: "kilo-auto/free",               tasks: ["chat", "code"],         dailyLimit: 4000 },
-  { id: "gemini-4",    type: "openai", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", key: "GEMINI_KEY",     model: "gemini-4-hydrogen",            tasks: ["chat", "code"],         dailyLimit: 200, maxTokens: 4096 },
+  { id: "gemini-4",    type: "openai", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", key: "GEMINI_KEY",     model: "gemini-4-hydrogen",            tasks: ["chat", "code"],         dailyLimit: 200, maxTokens: 4096, timeoutMs: 30000 },
   { id: "groq-qwen",   type: "openai", url: "https://api.groq.com/openai/v1/chat/completions",                         key: "GROQ_KEY",       model: "qwen/qwen3.8-27b",            tasks: ["chat", "code", "vision"], dailyLimit: 1000 },
   { id: "cf-kimi",     type: "cloudflare",                                                                                                   model: "@cf/moonshotai/kimi-k2.6",     tasks: ["chat", "code"],         dailyLimit: 30 },
 ];
@@ -47,7 +47,7 @@ const IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
 // One 1024px 4-step image is about 58 neurons, so we cap images at a safe estimate.
 const IMAGE_DAILY = 100;
 const MAX_HISTORY = 30;        // messages kept per conversation
-const TIMEOUT_MS = 12000;      // give up on a slow provider after 25 s
+const TIMEOUT_MS = 12000;      // give up on a slow provider after 12 s (per-provider timeoutMs overrides)
 
 // ---------------------------------------------------------------------------
 // 2) Entry point
@@ -181,8 +181,10 @@ const MODEL_INFO = {
 
 function identityPrompt(p) {
   const info = MODEL_INFO[p.id] || { name: p.model, via: p.id };
+  const roster = Object.values(MODEL_INFO).map(m => m.name).join("، ");
   return "أنت مساعد ذكاء اصطناعي يعمل على منصة «بلا كود» (Bala Code)، وهي بوابة مجانية خاصة بصاحبها سامح تجمع عدة نماذج مجانية وتتنقل بينها تلقائيًا. " +
     "النموذج الذي يرد على هذه الرسالة تحديدًا هو «" + info.name + "» ويعمل عبر " + info.via + ". " +
+    "نماذج النصوص المتاحة على المنصة هي: " + roster + ". أنت واحد منها فقط — النموذج المذكور قبل قليل — ولست أي نموذج آخر منها، فإذا سُئلت عن النماذج الأخرى اذكر هذه القائمة ولا تنسب ردك الحالي لغيرك. " +
     "إذا سُئلت عن النموذج الذي تستخدمه أو الشركة المطوّرة أو حدودك، أجب بهذه المعلومات بدقة، ولا تدّعِ أبدًا أنك نموذج آخر مثل GPT-4. " +
     "قدرات المنصة الفعلية: توليد الصور (FLUX) والفيديو (LTX) من أزرار المنصة، وقراءة المرفقات (صور وPDF وWord وExcel وPowerPoint وملفات نصية)، وتحويل الكلام إلى نص والعكس. " +
     "أنت كنموذج تنتج نصًا فقط؛ توليد الصور والفيديو يتم عبر أدوات المنصة لا عبرك مباشرة، فإذا طلب المستخدم صورة أو فيديو وجّهه إلى زر «صورة» أو «فيديو» في المنصة بدل الاعتذار. " +
@@ -193,7 +195,7 @@ function identityPrompt(p) {
 async function callProvider(p, messages, env, body, skipIdentity) {
   const msgs = skipIdentity ? messages : [{ role: "system", content: identityPrompt(p) }, ...messages];
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), p.timeoutMs || TIMEOUT_MS);
   try {
     if (p.type === "cloudflare") {
       const out = await env.AI.run(p.model, { messages: textOnly(msgs), max_tokens: Math.max(body.max_tokens || 1024, p.maxTokens || 0) });
