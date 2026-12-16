@@ -35,13 +35,17 @@ const PROVIDERS = [
   { id: "gemini-4",    type: "openai", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", key: "GEMINI_KEY",     model: "gemini-4-hydrogen",            tasks: ["chat", "code"],         dailyLimit: 200, maxTokens: 4096, timeoutMs: 30000 },
   { id: "groq-qwen",   type: "openai", url: "https://api.groq.com/openai/v1/chat/completions",                         key: "GROQ_KEY",       model: "qwen/qwen3.8-27b",            tasks: ["chat", "code", "vision"], dailyLimit: 1000 },
   { id: "cf-kimi",     type: "cloudflare",                                                                                                   model: "@cf/moonshotai/kimi-k2.6",     tasks: ["chat", "code"],         dailyLimit: 30 },
+  { id: "or-glm",      type: "openai", url: "https://openrouter.ai/api/v1/chat/completions",                           key: "OPENROUTER_KEY", model: "z-ai/glm-5.3:free",            tasks: ["code", "chat"],         dailyLimit: 50 },
+  { id: "or-nem-vl",   type: "openai", url: "https://openrouter.ai/api/v1/chat/completions",                           key: "OPENROUTER_KEY", model: "nvidia/nemotron-3.5-super-vl:free", tasks: ["vision", "chat"],  dailyLimit: 50 },
+  { id: "gemini-36",   type: "openai", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", key: "GEMINI_KEY",     model: "gemini-3.6-flash",             tasks: ["chat", "code", "vision"], dailyLimit: 500 },
+  { id: "groq-20b",    type: "openai", url: "https://api.groq.com/openai/v1/chat/completions",                         key: "GROQ_KEY",       model: "openai/gpt-oss-20b",           tasks: ["chat"],                 dailyLimit: 1000 },
 ];
 
 // Order tried for each task (first = preferred).
 const ROUTES = {
-  chat:   ["gemini-4", "groq", "groq-qwen", "gemini-lite", "gemma", "cf-gemma", "nvidia", "kilo", "or-gemma", "cf-kimi"],
-  code:   ["or-coder", "kilo", "gemini-4", "gemini-flash", "groq", "groq-qwen", "cf-coder", "nvidia", "cf-kimi"],
-  vision: ["gemini-lite", "gemini-flash", "groq-qwen", "or-gemma", "cf-gemma"],
+  chat:   ["gemini-4", "groq", "groq-qwen", "gemini-36", "gemini-lite", "gemma", "groq-20b", "cf-gemma", "nvidia", "kilo", "or-gemma", "or-glm", "cf-kimi"],
+  code:   ["or-coder", "or-glm", "kilo", "gemini-4", "gemini-flash", "gemini-36", "groq", "groq-qwen", "cf-coder", "nvidia", "cf-kimi"],
+  vision: ["gemini-lite", "gemini-flash", "gemini-36", "or-nem-vl", "groq-qwen", "or-gemma", "cf-gemma"],
 };
 
 const IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
@@ -277,6 +281,10 @@ const MODEL_INFO = {
   "gemini-4":     { name: "Gemini 4 Hydrogen (من Google)", via: "Google AI Studio" },
   "groq-qwen":    { name: "Qwen3.8 27B (من Alibaba)", via: "Groq" },
   "cf-kimi":      { name: "Kimi K2.6 (من Moonshot AI)", via: "Cloudflare Workers AI" },
+  "or-glm":       { name: "GLM-5.3 (من Zhipu AI)", via: "OpenRouter" },
+  "or-nem-vl":    { name: "Nemotron 3.5 Super VL (من NVIDIA)", via: "OpenRouter" },
+  "gemini-36":    { name: "Gemini 3.6 Flash (من Google)", via: "Google AI Studio" },
+  "groq-20b":     { name: "GPT-OSS 20B (نموذج مفتوح المصدر من OpenAI)", via: "Groq" },
 };
 
 function identityPrompt(p) {
