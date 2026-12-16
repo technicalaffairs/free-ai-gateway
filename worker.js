@@ -149,7 +149,14 @@ async function telegramWebhook(request, env, ctx) {
   const repliedToBot = msg.reply_to_message && msg.reply_to_message.from && msg.reply_to_message.from.username === TG_BOT;
   // Groups: answer on mention (by @ or by name), reply-to-bot, or link/file to review.
   const hasLinkOrFile = /https?:\/\//.test(msg.text) || !!msg.document;
-  if (msg.chat.type !== "private" && !mentioned && !repliedToBot && !hasLinkOrFile) return json({ ok: true });
+  if (msg.chat.type !== "private" && !mentioned && !repliedToBot && !hasLinkOrFile) {
+    // Listen silently: save human group messages so the bot remembers the conversation.
+    if (msg.text && !(msg.from && msg.from.is_bot)) {
+      const who = msg.from && (msg.from.first_name || msg.from.username) || "مستخدم";
+      await saveTurns(env, "tg-" + msg.chat.id, [{ role: "user", content: "[" + who + " في الجروب]: " + msg.text }], null).catch(() => {});
+    }
+    return json({ ok: true });
+  }
   // Replying to an earlier message: carry its text/link/file into the prompt.
   if (msg.reply_to_message && !repliedToBot) {
     const parent = msg.reply_to_message;
