@@ -217,7 +217,10 @@ async function telegramWebhook(request, env, ctx) {
   const repliedToBot = msg.reply_to_message && msg.reply_to_message.from && msg.reply_to_message.from.username === TG_BOT;
   // Groups: answer on mention (by @ or by name), reply-to-bot, or link/file to review.
   const hasLinkOrFile = /https?:\/\//.test(msg.text) || !!msg.document;
-  if (msg.chat.type !== "private" && !mentioned && !repliedToBot && !hasLinkOrFile) {
+  // Sameh's order: read every group message and reply intelligently to everyone,
+  // except messages clearly addressed to another named bot only.
+  const addressedOther = /@intoins_bot|@memomusebot|@nesta_samehbot|ميمو|بيكاتشو|زيكو/i.test(msg.text) && !mentioned;
+  if (msg.chat.type !== "private" && addressedOther && !repliedToBot && !hasLinkOrFile) {
     // Listen silently: save human group messages so the bot remembers the conversation.
     if (msg.text && !(msg.from && msg.from.is_bot)) {
       const who = msg.from && (msg.from.first_name || msg.from.username) || "مستخدم";
