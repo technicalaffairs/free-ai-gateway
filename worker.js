@@ -145,10 +145,17 @@ async function telegramWebhook(request, env, ctx) {
   if (!msg || !msg.chat || (typeof msg.text !== "string" && !msg.document)) return json({ ok: true });
   msg.text = msg.text || msg.caption || "";
 
-  const mentioned = msg.text.toLowerCase().includes("@" + TG_BOT);
+  const mentioned = msg.text.toLowerCase().includes("@" + TG_BOT) || /بلا\s*كود|balacode/i.test(msg.text);
   const repliedToBot = msg.reply_to_message && msg.reply_to_message.from && msg.reply_to_message.from.username === TG_BOT;
-  // Groups: answer only on mention/reply (also the bot-to-bot loop guard).
-  if (msg.chat.type !== "private" && !mentioned && !repliedToBot) return json({ ok: true });
+  // Groups: answer on mention (by @ or by name), reply-to-bot, or link/file to review.
+  const hasLinkOrFile = /https?:\/\//.test(msg.text) || !!msg.document;
+  if (msg.chat.type !== "private" && !mentioned && !repliedToBot && !hasLinkOrFile) return json({ ok: true });
+  // Replying to an earlier message: carry its text/link/file into the prompt.
+  if (msg.reply_to_message && !repliedToBot) {
+    const parent = msg.reply_to_message;
+    if (parent.text || parent.caption) msg.text += "\n[الرسالة اللي برد عليها: " + (parent.text || parent.caption) + "]";
+    if (parent.document && !msg.document) msg.document = parent.document;
+  }
 
   let text = msg.text.replace(new RegExp("@" + TG_BOT, "gi"), "").trim();
   let reply;
