@@ -156,6 +156,15 @@ async function telegramWebhook(request, env, ctx) {
   } else {
     // Bare mention: let the model answer from session memory, no canned greeting.
     if (!text) text = "(ناديت عليك بس من غير سؤال، رد عليا من ذاكرتك لمحادثاتنا اللي فاتت وكمّل من آخر حاجة كنا بنتكلم فيها)";
+    // If the message carries a link, fetch its text so the model can actually review it.
+    const link = text.match(/https?:\/\/[^\s]+/);
+    if (link) {
+      try {
+        const page = await fetch(link[0], { headers: { "User-Agent": "Mozilla/5.0 BalaCodeBot" } });
+        const htmlText = (await page.text()).replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 12000);
+        if (htmlText) text += "\n\n[محتوى الرابط اللي بعته، اقراه وراجعه بنفسك:\n" + htmlText + "]";
+      } catch (e) { text += "\n\n[حاولت أفتح الرابط وما قدرتش، قول لسامح كده بصراحة]"; }
+    }
     const who = msg.from && (msg.from.first_name || msg.from.username) || "مستخدم";
     const inner = new Request(request.url, {
       method: "POST", headers: { "Content-Type": "application/json" },
