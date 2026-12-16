@@ -176,7 +176,8 @@ async function telegramWebhook(request, env, ctx) {
       try {
         const info = await (await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${msg.document.file_id}`)).json();
         const raw = await (await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${info.result.file_path}`)).text();
-        const clean = raw.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 20000);
+        // Keep script/style text: reviewing code needs the code, not just visible text.
+        const clean = raw.replace(/<[^>]+>/g, " ").replace(/[ \t]+/g, " ").trim().slice(0, 40000);
         if (clean) text += "\n\n[محتوى الملف المرفق " + msg.document.file_name + "، اقراه وراجعه بنفسك:\n" + clean + "]";
       } catch (e) { text += "\n\n[حاولت أنزّل الملف المرفق وما قدرتش، قول لسامح كده بصراحة]"; }
     }
