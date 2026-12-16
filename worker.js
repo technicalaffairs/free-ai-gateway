@@ -145,11 +145,13 @@ async function telegramWebhook(request, env, ctx) {
   // Groups: answer only on mention/reply (also the bot-to-bot loop guard).
   if (msg.chat.type !== "private" && !mentioned && !repliedToBot) return json({ ok: true });
 
-  const text = msg.text.replace(new RegExp("@" + TG_BOT, "gi"), "").trim();
+  let text = msg.text.replace(new RegExp("@" + TG_BOT, "gi"), "").trim();
   let reply;
-  if (!text || text === "/start") {
+  if (text === "/start") {
     reply = "أيوه يا سامح، أنا موجود 👋 أنا بلا كود، المبرمج والباحث بتاع الفريق. اسألني في كود أو بحث أو تلخيص، وأنا أرد عليك على طول.";
   } else {
+    // Bare mention: let the model answer from session memory, no canned greeting.
+    if (!text) text = "(ناديت عليك بس من غير سؤال، رد عليا من ذاكرتك لمحادثاتنا اللي فاتت وكمّل من آخر حاجة كنا بنتكلم فيها)";
     const who = msg.from && (msg.from.first_name || msg.from.username) || "مستخدم";
     const inner = new Request(request.url, {
       method: "POST", headers: { "Content-Type": "application/json" },
