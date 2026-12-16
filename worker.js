@@ -207,6 +207,9 @@ async function chat(request, env, ctx) {
   if (Array.isArray(body.skip)) route = route.filter(id => !body.skip.includes(id));
   // Deep mode: strongest models first, whatever the task.
   if (body.deep && !body.only) route = [...new Set(["or-coder", "gemini-4", "kilo", ...route])];
+  // Long attachments (PDF text etc.) go to the big-context Gemini models first.
+  const lastText = plainText(newTurns[newTurns.length - 1]);
+  if (!body.only && lastText.length > 8000) route = [...new Set(["gemini-4", "gemini-36", "gemini-flash", ...route])];
 
   // Optional web search: fresh results injected as context for whichever model answers.
   let searchUsed = false;
