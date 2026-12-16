@@ -149,7 +149,7 @@ async function extractOfficeText(buf) {
   const count = view.getUint16(eocd + 10, true);
   let off = view.getUint32(eocd + 16, true);
   const wanted = /^(xl\/sharedStrings\.xml|xl\/worksheets\/[^/]+\.xml|word\/document\.xml|ppt\/slides\/[^/]+\.xml)$/;
-  const parts = [];
+  const xmlParts = {};
   for (let n = 0; n < count; n++) {
     if (view.getUint32(off, true) !== 0x02014b50) break;
     const method = view.getUint16(off + 10, true);
@@ -170,10 +170,37 @@ async function extractOfficeText(buf) {
         const stream = new Blob([comp]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
         xml = await new Response(stream).text();
       }
-      // Keep cell/paragraph text; row and paragraph ends become newlines.
-      parts.push(xml.replace(/<\/(row|p|si)>/g, "\n").replace(/<[^>]+>/g, " ").replace(/[ \t]+/g, " "));
+      xmlParts[name] = xml;
     }
     off += 46 + nameLen + extraLen + commentLen;
+  }
+  const unesc = s => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+  const textOf = xml => unesc(xml.replace(/<[^>]+>/g, ""));
+  // Excel: resolve shared-string indexes so cells show words, not index numbers.
+  const shared = [];
+  if (xmlParts["xl/sharedStrings.xml"]) {
+    for (const m of xmlParts["xl/sharedStrings.xml"].matchAll(/<si>([\s\S]*?)<\/si>/g)) shared.push(textOf(m[1]));
+  }
+  const parts = [];
+  for (const [name, xml] of Object.entries(xmlParts)) {
+    if (name === "xl/sharedStrings.xml") continue;
+    if (name.startsWith("xl/worksheets/")) {
+      const rows = [];
+      for (const row of xml.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)) {
+        const cells = [];
+        for (const cell of row[1].matchAll(/<c([^>]*)>([\s\S]*?)<\/c>/g)) {
+          const v = (cell[2].match(/<v>([\s\S]*?)<\/v>/) || [])[1];
+          const inline = (cell[2].match(/<is>([\s\S]*?)<\/is>/) || [])[1];
+          if (/t="s"/.test(cell[1]) && v !== undefined) cells.push(shared[Number(v)] || "");
+          else if (inline !== undefined) cells.push(textOf(inline));
+          else if (v !== undefined) cells.push(unesc(v));
+        }
+        if (cells.some(c => c !== "")) rows.push(cells.join(" | "));
+      }
+      parts.push(rows.join("\n"));
+    } else {
+      parts.push(unesc(xml.replace(/<\/(p)>/g, "\n").replace(/<[^>]+>/g, " ")).replace(/[ \t]+/g, " "));
+    }
   }
   return parts.join("\n").replace(/\n\s*\n+/g, "\n").trim();
 }
@@ -752,7 +779,11 @@ async function loadHistory(env, session) {
   const { results } = await env.DB
     .prepare("SELECT role, content FROM messages WHERE session = ? ORDER BY id DESC LIMIT ?")
     .bind(session, MAX_HISTORY).all();
-  return results.reverse().map(r => ({ role: r.role, content: safeParse(r.content) }));
+  // Cap each stored turn so one huge file paste cannot bloat every later request.
+  return results.reverse().map(r => {
+    const c = safeParse(r.content);
+    return { role: r.role, content: typeof c === "string" && c.length > 6000 ? c.slice(0, 6000) + "…[مختصر]" : c };
+  });
 }
 
 async function saveTurns(env, session, turns, provider) {
