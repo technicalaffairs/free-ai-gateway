@@ -142,7 +142,8 @@ async function telegramWebhook(request, env, ctx) {
   if (request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.GATEWAY_KEY) return json({ ok: false }, 401);
   const update = await request.json().catch(() => null);
   const msg = update && update.message;
-  if (!msg || typeof msg.text !== "string" || !msg.chat) return json({ ok: true });
+  if (!msg || !msg.chat || (typeof msg.text !== "string" && !msg.document)) return json({ ok: true });
+  msg.text = msg.text || msg.caption || "";
 
   const mentioned = msg.text.toLowerCase().includes("@" + TG_BOT);
   const repliedToBot = msg.reply_to_message && msg.reply_to_message.from && msg.reply_to_message.from.username === TG_BOT;
@@ -156,6 +157,15 @@ async function telegramWebhook(request, env, ctx) {
   } else {
     // Bare mention: let the model answer from session memory, no canned greeting.
     if (!text) text = "(ناديت عليك بس من غير سؤال، رد عليا من ذاكرتك لمحادثاتنا اللي فاتت وكمّل من آخر حاجة كنا بنتكلم فيها)";
+    // Attached text/HTML file: download and inject its text for review.
+    if (msg.document && /\.(html?|txt|md|csv|json)$/i.test(msg.document.file_name || "")) {
+      try {
+        const info = await (await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${msg.document.file_id}`)).json();
+        const raw = await (await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${info.result.file_path}`)).text();
+        const clean = raw.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 20000);
+        if (clean) text += "\n\n[محتوى الملف المرفق " + msg.document.file_name + "، اقراه وراجعه بنفسك:\n" + clean + "]";
+      } catch (e) { text += "\n\n[حاولت أنزّل الملف المرفق وما قدرتش، قول لسامح كده بصراحة]"; }
+    }
     // If the message carries a link, fetch its text so the model can actually review it.
     const link = text.match(/https?:\/\/[^\s]+/);
     if (link) {
