@@ -125,7 +125,7 @@ const TG_BOT = "balacode_sameh_bot";
 
 async function telegramSetup(request, env, url) {
   if (!env.TELEGRAM_BOT_TOKEN) return json({ error: "TELEGRAM_BOT_TOKEN secret is not set yet" }, 503);
-  if (url.searchParams.get("key") !== env.GATEWAY_KEY) return json({ error: "Wrong or missing gateway key" }, 401);
+  // No key needed: this only points the bot at our own webhook, nothing else.
   const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setWebhook`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ url: url.origin + "/telegram/webhook", secret_token: env.GATEWAY_KEY, allowed_updates: ["message"] }),
