@@ -137,6 +137,47 @@ async function telegramSetup(request, env, url) {
   return json(await r.json().catch(() => ({ error: "Telegram did not answer" })));
 }
 
+// Minimal Office (xlsx/docx/pptx) reader: unzip the XML parts and keep their text.
+async function extractOfficeText(buf) {
+  const bytes = new Uint8Array(buf);
+  const view = new DataView(buf);
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) return "";
+  const count = view.getUint16(eocd + 10, true);
+  let off = view.getUint32(eocd + 16, true);
+  const wanted = /^(xl\/sharedStrings\.xml|xl\/worksheets\/[^/]+\.xml|word\/document\.xml|ppt\/slides\/[^/]+\.xml)$/;
+  const parts = [];
+  for (let n = 0; n < count; n++) {
+    if (view.getUint32(off, true) !== 0x02014b50) break;
+    const method = view.getUint16(off + 10, true);
+    const compSize = view.getUint32(off + 20, true);
+    const nameLen = view.getUint16(off + 28, true);
+    const extraLen = view.getUint16(off + 30, true);
+    const commentLen = view.getUint16(off + 32, true);
+    const localOff = view.getUint32(off + 42, true);
+    const name = new TextDecoder().decode(bytes.slice(off + 46, off + 46 + nameLen));
+    if (wanted.test(name)) {
+      const lNameLen = view.getUint16(localOff + 26, true);
+      const lExtraLen = view.getUint16(localOff + 28, true);
+      const start = localOff + 30 + lNameLen + lExtraLen;
+      const comp = bytes.slice(start, start + compSize);
+      let xml;
+      if (method === 0) xml = new TextDecoder().decode(comp);
+      else {
+        const stream = new Blob([comp]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+        xml = await new Response(stream).text();
+      }
+      // Keep cell/paragraph text; row and paragraph ends become newlines.
+      parts.push(xml.replace(/<\/(row|p|si)>/g, "\n").replace(/<[^>]+>/g, " ").replace(/[ \t]+/g, " "));
+    }
+    off += 46 + nameLen + extraLen + commentLen;
+  }
+  return parts.join("\n").replace(/\n\s*\n+/g, "\n").trim();
+}
+
 async function telegramWebhook(request, env, ctx) {
   if (!env.TELEGRAM_BOT_TOKEN) return json({ ok: false }, 503);
   if (request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.GATEWAY_KEY) return json({ ok: false }, 401);
@@ -171,14 +212,22 @@ async function telegramWebhook(request, env, ctx) {
   } else {
     // Bare mention: let the model answer from session memory, no canned greeting.
     if (!text) text = "(ناديت عليك بس من غير سؤال، رد عليا من ذاكرتك لمحادثاتنا اللي فاتت وكمّل من آخر حاجة كنا بنتكلم فيها)";
-    // Attached text/HTML file: download and inject its text for review.
-    if (msg.document && /\.(html?|txt|md|csv|json)$/i.test(msg.document.file_name || "")) {
+    // Attached file: download and inject its text for review (text/HTML and Office zip formats).
+    if (msg.document && /\.(html?|txt|md|csv|json|xlsx|docx|pptx)$/i.test(msg.document.file_name || "")) {
       try {
         const info = await (await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${msg.document.file_id}`)).json();
-        const raw = await (await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${info.result.file_path}`)).text();
-        // Keep script/style text: reviewing code needs the code, not just visible text.
-        const clean = raw.replace(/<[^>]+>/g, " ").replace(/[ \t]+/g, " ").trim().slice(0, 40000);
+        const fileRes = await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${info.result.file_path}`);
+        let clean;
+        if (/\.(xlsx|docx|pptx)$/i.test(msg.document.file_name)) {
+          clean = await extractOfficeText(await fileRes.arrayBuffer());
+        } else {
+          const raw = await fileRes.text();
+          // Keep script/style text: reviewing code needs the code, not just visible text.
+          clean = raw.replace(/<[^>]+>/g, " ").replace(/[ \t]+/g, " ").trim();
+        }
+        clean = (clean || "").slice(0, 40000);
         if (clean) text += "\n\n[محتوى الملف المرفق " + msg.document.file_name + "، اقراه وراجعه بنفسك:\n" + clean + "]";
+        else text += "\n\n[الملف المرفق " + msg.document.file_name + " ما طلعش منه نص مقروء، قول لسامح كده بصراحة]";
       } catch (e) { text += "\n\n[حاولت أنزّل الملف المرفق وما قدرتش، قول لسامح كده بصراحة]"; }
     }
     // If the message carries a link, fetch its text so the model can actually review it.
