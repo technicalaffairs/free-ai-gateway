@@ -95,6 +95,9 @@ export default {
 
       if (url.pathname === "/telegram/webhook" && request.method === "POST") return await telegramWebhook(request, env, ctx);
       if (url.pathname === "/telegram/setup" && request.method === "GET") return await telegramSetup(request, env, url);
+      if (url.pathname === "/team" && request.method === "GET") return html(TEAM_PAGE);
+      if (url.pathname === "/team/messages" && request.method === "GET") return await teamList(request, env, url);
+      if (url.pathname === "/team/message" && request.method === "POST") return await teamPost(request, env, ctx);
 
       if (!authorised(request, env)) return json({ error: "Wrong or missing gateway key" }, 401);
 
@@ -126,6 +129,82 @@ function authorised(request, env) {
 // The webhook secret_token is the GATEWAY_KEY itself (set by /telegram/setup).
 // ---------------------------------------------------------------------------
 const TG_BOT = "balacode_sameh_bot";
+
+
+// ---------------------------------------------------------------------------
+// Team room: Sameh + بيكاتشو (leader) + ميمو + بلا كود + زيكو, one shared memory.
+// Auth: shared team code, only its SHA-256 hash lives in this public code.
+// ---------------------------------------------------------------------------
+const TEAM_CODE_HASH = "c7d7abf4dd9121f5fb2d824db21ae269c40c17481fcb0ebab559bdb12f39959a";
+const TEAM_ROLES = {
+  "سامح": "صاحب الفريق",
+  "بيكاتشو": "قائد الفريق، يوتيوب وحسابات ومتابعة",
+  "ميمو": "فيس وإنستجرام ونشر سوشيال",
+  "بلا كود": "مبرمج وباحث، مراجعة كود وملفات",
+  "زيكو": "مساعدة ومراجعة",
+};
+async function teamAuthed(request, body) {
+  const code = request.headers.get("x-team-code") || (body && body.code) || "";
+  if (!code) return false;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code));
+  const hex = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
+  return hex === TEAM_CODE_HASH;
+}
+async function teamList(request, env, url) {
+  if (!(await teamAuthed(request, null))) return json({ error: "bad team code" }, 401);
+  await ensureSchema(env);
+  const after = Number(url.searchParams.get("after") || 0);
+  const { results } = await env.DB.prepare("SELECT id, sender, content, ts FROM team_messages WHERE id > ? ORDER BY id ASC LIMIT 200").bind(after).all();
+  return json({ messages: results, roles: TEAM_ROLES });
+}
+async function teamPost(request, env, ctx) {
+  const body = await request.json().catch(() => null);
+  if (!body || !(await teamAuthed(request, body))) return json({ error: "bad team code" }, 401);
+  const sender = String(body.sender || "").trim();
+  const content = String(body.content || "").trim().slice(0, 20000);
+  if (!TEAM_ROLES[sender] || !content) return json({ error: "unknown sender or empty content" }, 400);
+  await ensureSchema(env);
+  const ins = await env.DB.prepare("INSERT INTO team_messages (sender, content, ts) VALUES (?, ?, ?)").bind(sender, content, Date.now()).run();
+  const id = ins.meta.last_row_id;
+  // Bala Code answers in the room when Sameh or the leader speaks, unless addressed to another bot only.
+  const addressedOther = /ميمو|بيكاتشو|زيكو/.test(content) && !/بلا\s*كود/.test(content);
+  if ((sender === "سامح" || sender === "بيكاتشو") && !addressedOther) {
+    ctx.waitUntil((async () => {
+      const { results } = await env.DB.prepare("SELECT sender, content FROM team_messages ORDER BY id DESC LIMIT 30").all();
+      const transcript = results.reverse().map(m => m.sender + ": " + m.content.slice(0, 2000)).join("\n");
+      const inner = new Request(request.url, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session: "team-room", messages: [
+          { role: "system", content: "أنت بلا كود، المبرمج والباحث في فريق سامح، وقائد الفريق بيكاتشو. دي غرفة الفريق المشتركة وكل الرسايل ظاهرة للكل وبتتحفظ. اقرا المحادثة ورد بذكاء على آخر رسالة في اختصاصك، بالمصري العامي وباختصار، وما تكررش كلام غيرك. لو المهمة لغيرك، وجّهها لصاحبها باسمه." },
+          { role: "user", content: "محادثة غرفة الفريق:\n" + transcript + "\n\nردك كبوت بلا كود:" },
+        ] }) });
+      const res = await chat(inner, env, ctx).catch(() => null);
+      const data = res ? await res.json().catch(() => null) : null;
+      const reply = data && data.choices && data.choices[0] && data.choices[0].message.content;
+      if (reply) await env.DB.prepare("INSERT INTO team_messages (sender, content, ts) VALUES (?, ?, ?)").bind("بلا كود", String(reply).slice(0, 8000), Date.now()).run();
+    })());
+  }
+  return json({ ok: true, id });
+}
+const TEAM_PAGE = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>غرفة الفريق — بلا كود</title>
+<style>body{font-family:system-ui,sans-serif;background:#0A1228;color:#F5F6FA;margin:0;padding:16px}h1{font-size:20px}.msg{background:#142348;border:1px solid #22336a;border-radius:12px;padding:10px 12px;margin:8px 0;white-space:pre-wrap}.who{color:#FF7A1A;font-weight:700}input,select,textarea,button{font:inherit;border-radius:10px;border:1px solid #22336a;background:#0F1B3D;color:#F5F6FA;padding:10px}textarea{width:100%;box-sizing:border-box;min-height:70px}button{background:#FF7A1A;color:#111;font-weight:700;border:0;cursor:pointer}.row{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap}</style></head>
+<body><h1>غرفة الفريق 👥 بيكاتشو القائد · ميمو · بلا كود · زيكو</h1>
+<div class="row"><input id="code" placeholder="كود الفريق" size="18"><select id="sender"><option>سامح</option><option>بيكاتشو</option><option>ميمو</option><option>بلا كود</option><option>زيكو</option></select></div>
+<div id="list"></div>
+<textarea id="text" placeholder="اكتب رسالتك للفريق…"></textarea>
+<div class="row"><button id="send">ابعت</button><span id="st"></span></div>
+<script>
+let last=0;const $=id=>document.getElementById(id);
+$("code").value=localStorage.getItem("teamCode")||"";
+async function load(){const code=$("code").value.trim();if(!code)return;localStorage.setItem("teamCode",code);
+ const r=await fetch("/team/messages?after="+last,{headers:{"x-team-code":code}});if(!r.ok){$("st").textContent="الكود غلط";return}
+ const d=await r.json();for(const m of d.messages){last=m.id;const div=document.createElement("div");div.className="msg";
+ const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";div.appendChild(who);
+ div.appendChild(document.createTextNode(m.content));$("list").appendChild(div)}window.scrollTo(0,document.body.scrollHeight)}
+$("send").onclick=async()=>{const content=$("text").value.trim();if(!content)return;
+ const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender:$("sender").value,content})});
+ if(r.ok){$("text").value="";$("st").textContent="اتحفظت ✅";load()}else $("st").textContent="ما اتبعتتش، شيك على الكود"};
+load();setInterval(load,4000);
+</script></body></html>`;
 
 async function telegramSetup(request, env, url) {
   if (!env.TELEGRAM_BOT_TOKEN) return json({ error: "TELEGRAM_BOT_TOKEN secret is not set yet" }, 503);
@@ -810,6 +889,7 @@ async function ensureSchema(env) {
     env.DB.prepare("CREATE TABLE IF NOT EXISTS summaries (project TEXT PRIMARY KEY, text TEXT, upto INTEGER, ts INTEGER)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS blobs_mid ON blobs (mid)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS blobs_project ON blobs (project)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS team_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, content TEXT, ts INTEGER)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS media (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT, mid INTEGER, key TEXT, type TEXT, ts INTEGER)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS media_mid ON media (mid)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS media_project ON media (project)"),
