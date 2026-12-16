@@ -209,15 +209,17 @@ async function teamFile(request, env, ctx) {
 const TEAM_PAGE = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>غرفة الفريق — بلا كود</title>
 <style>body{font-family:system-ui,sans-serif;background:#0A1228;color:#F5F6FA;margin:0;padding:16px}h1{font-size:20px}.msg{background:#142348;border:1px solid #22336a;border-radius:12px;padding:10px 12px;margin:8px 0;white-space:pre-wrap}.who{color:#FF7A1A;font-weight:700}input,select,textarea,button{font:inherit;border-radius:10px;border:1px solid #22336a;background:#0F1B3D;color:#F5F6FA;padding:10px}textarea{width:100%;box-sizing:border-box;min-height:70px}button{background:#FF7A1A;color:#111;font-weight:700;border:0;cursor:pointer}.row{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap}</style></head>
 <body><h1>غرفة الفريق 👥 بيكاتشو القائد · ميمو · بلا كود · زيكو</h1>
-<div class="row"><input id="code" placeholder="كود الفريق" size="18"><select id="sender"><option>سامح</option><option>بيكاتشو</option><option>ميمو</option><option>بلا كود</option><option>زيكو</option></select></div>
+<div class="row"><input id="code" placeholder="كود الفريق" size="18"><button id="login">دخول وتحميل الشات</button><select id="sender"><option>سامح</option><option>بيكاتشو</option><option>ميمو</option><option>بلا كود</option><option>زيكو</option></select></div>
 <div id="list"></div>
 <textarea id="text" placeholder="اكتب رسالتك للفريق…"></textarea>
 <div class="row"><button id="send">ابعت</button><label>📎 ارفق ملفات <input id="files" type="file" multiple></label><button id="copySel">انسخ المحدد</button><button id="reviewSel">راجع المحدد يا بلا كود</button><span id="st"></span></div>
 <script>
 let last=0;const $=id=>document.getElementById(id);
-$("code").value=localStorage.getItem("teamCode")||"";
-async function load(){const code=$("code").value.trim();if(!code)return;localStorage.setItem("teamCode",code);
- const r=await fetch("/team/messages?after="+last,{headers:{"x-team-code":code}});if(!r.ok){$("st").textContent="الكود غلط";return}
+try{$("code").value=localStorage.getItem("teamCode")||""}catch(e){}
+$("login").onclick=()=>{last=0;$("list").innerHTML="";$("st").textContent="بيحمل…";load()};
+$("code").oninput=()=>{last=0;$("list").innerHTML="";load()};
+async function load(){const code=$("code").value.trim();if(!code)return;try{localStorage.setItem("teamCode",code)}catch(e){}
+ const r=await fetch("/team/messages?after="+last,{headers:{"x-team-code":code}});if(!r.ok){$("st").textContent="الكود غلط أو الاتصال فشل ("+r.status+")";return}
  const d=await r.json();for(const m of d.messages){last=m.id;const div=document.createElement("div");div.className="msg";
  const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";div.appendChild(who);
  div.appendChild(document.createTextNode(m.content));$("list").appendChild(div)}window.scrollTo(0,document.body.scrollHeight)}
