@@ -230,9 +230,9 @@ $("files").onchange=async()=>{for(const f of $("files").files){const buf=new Uin
  const r=await fetch("/team/file",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender:$("sender").value,name:f.name,data:btoa(bin),note:$("text").value.trim()})});
  $("st").textContent=r.ok?("اترفع "+f.name+" ✅"):("فشل رفع "+f.name)} $("text").value="";load()};
 function selected(){return[...document.querySelectorAll(".sel:checked")].map(c=>c.dataset.text)}
-$("copySel").onclick=async()=>{const t=selected().join("\n---\n");if(t){await navigator.clipboard.writeText(t);$("st").textContent="اتنسخ المحدد ✅"}};
-$("reviewSel").onclick=async()=>{const t=selected().join("\n---\n");if(!t)return;
- const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender:$("sender").value,content:"بلا كود راجع الرسايل المحددة دي:\n"+t.slice(0,15000)})});
+$("copySel").onclick=async()=>{const t=selected().join("\\n---\\n");if(t){await navigator.clipboard.writeText(t);$("st").textContent="اتنسخ المحدد ✅"}};
+$("reviewSel").onclick=async()=>{const t=selected().join("\\n---\\n");if(!t)return;
+ const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender:$("sender").value,content:"بلا كود راجع الرسايل المحددة دي:\\n"+t.slice(0,15000)})});
  $("st").textContent=r.ok?"اتبعتت للمراجعة ✅":"فشل الإرسال";load()};
 load();setInterval(load,4000);
 </script></body></html>`;
