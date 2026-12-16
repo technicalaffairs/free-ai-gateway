@@ -13,6 +13,7 @@
 //   OPENROUTER_KEY  -> OpenRouter
 //   NVIDIA_KEY      -> build.nvidia.com
 //   SEARCH_KEY      -> optional Tavily key for web search (keyless fallback exists)
+//   TELEGRAM_BOT_TOKEN -> optional; Bala Code Telegram bot (@balacode_sameh_bot)
 // Any provider whose key is missing is skipped automatically.
 
 // ---------------------------------------------------------------------------
@@ -88,6 +89,9 @@ export default {
       if (url.pathname === "/icon-192.png" || url.pathname === "/apple-touch-icon.png") return png(ICON_192);
       if (url.pathname === "/icon-512.png") return png(ICON_512);
 
+      if (url.pathname === "/telegram/webhook" && request.method === "POST") return await telegramWebhook(request, env, ctx);
+      if (url.pathname === "/telegram/setup" && request.method === "GET") return await telegramSetup(request, env, url);
+
       if (!authorised(request, env)) return json({ error: "Wrong or missing gateway key" }, 401);
 
       if (url.pathname === "/v1/chat/completions" && request.method === "POST") return await chat(request, env, ctx);
@@ -110,6 +114,63 @@ function authorised(request, env) {
   if (!env.GATEWAY_KEY) return false; // never run open by mistake
   const h = request.headers.get("Authorization") || "";
   return h === `Bearer ${env.GATEWAY_KEY}`;
+}
+
+// ---------------------------------------------------------------------------
+// Telegram bot (@balacode_sameh_bot): webhook inside the gateway, so replies
+// use the same models/history and no gateway key leaves the Worker.
+// The webhook secret_token is the GATEWAY_KEY itself (set by /telegram/setup).
+// ---------------------------------------------------------------------------
+const TG_BOT = "balacode_sameh_bot";
+
+async function telegramSetup(request, env, url) {
+  if (!env.TELEGRAM_BOT_TOKEN) return json({ error: "TELEGRAM_BOT_TOKEN secret is not set yet" }, 503);
+  if (url.searchParams.get("key") !== env.GATEWAY_KEY) return json({ error: "Wrong or missing gateway key" }, 401);
+  const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setWebhook`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url: url.origin + "/telegram/webhook", secret_token: env.GATEWAY_KEY, allowed_updates: ["message"] }),
+  });
+  return json(await r.json().catch(() => ({ error: "Telegram did not answer" })));
+}
+
+async function telegramWebhook(request, env, ctx) {
+  if (!env.TELEGRAM_BOT_TOKEN) return json({ ok: false }, 503);
+  if (request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.GATEWAY_KEY) return json({ ok: false }, 401);
+  const update = await request.json().catch(() => null);
+  const msg = update && update.message;
+  if (!msg || typeof msg.text !== "string" || !msg.chat) return json({ ok: true });
+
+  const mentioned = msg.text.toLowerCase().includes("@" + TG_BOT);
+  const repliedToBot = msg.reply_to_message && msg.reply_to_message.from && msg.reply_to_message.from.username === TG_BOT;
+  // Groups: answer only on mention/reply (also the bot-to-bot loop guard).
+  if (msg.chat.type !== "private" && !mentioned && !repliedToBot) return json({ ok: true });
+
+  const text = msg.text.replace(new RegExp("@" + TG_BOT, "gi"), "").trim();
+  let reply;
+  if (!text || text === "/start") {
+    reply = "أهلًا بيك 👋 أنا بوت منصة «بلا كود» (Bala Code)، عقلي نماذج المنصة المجانية. اسألني أي حاجة، وفي الجروب ناديني بـ @" + TG_BOT;
+  } else {
+    const who = msg.from && (msg.from.first_name || msg.from.username) || "مستخدم";
+    const inner = new Request(request.url, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session: "tg-" + msg.chat.id,
+        messages: [
+          { role: "system", content: "أنت بوت تليجرام منصة «بلا كود» (@balacode_sameh_bot) في محادثة مع " + who + ". رد باختصار يناسب تليجرام، وبلغة اللي بيكلمك. لو كلمك بوت تاني، رد عليه واذكره باسمه بس لو عندك سؤال أو مهمة ليه، عشان ما تلفوش في حلقة." },
+          { role: "user", content: text },
+        ],
+      }),
+    });
+    const res = await chat(inner, env, ctx).catch(() => null);
+    const data = res ? await res.json().catch(() => null) : null;
+    reply = (data && data.choices && data.choices[0] && data.choices[0].message.content) || "معلش، النماذج مشغولة دلوقتي. جرّب تاني بعد شوية 🙏";
+  }
+
+  await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: msg.chat.id, text: String(reply).slice(0, 4000), reply_to_message_id: msg.message_id }),
+  }).catch(() => {});
+  return json({ ok: true });
 }
 
 // ---------------------------------------------------------------------------
