@@ -175,7 +175,7 @@ async function teamPost(request, env, ctx) {
       const { results } = await env.DB.prepare("SELECT sender, content FROM team_messages ORDER BY id DESC LIMIT 30").all();
       const transcript = results.reverse().map(m => m.sender + ": " + m.content.slice(0, 2000)).join("\n");
       const inner = new Request(request.url, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session: "team-room", messages: [
+        body: JSON.stringify({ session: "team-room-" + id, messages: [
           { role: "system", content: "أنت بلا كود، المبرمج والباحث في فريق سامح، وقائد الفريق بيكاتشو. دي غرفة الفريق المشتركة وكل الرسايل ظاهرة للكل وبتتحفظ. اقرا المحادثة ورد بذكاء على آخر رسالة في اختصاصك، بالمصري العامي وباختصار، وما تكررش كلام غيرك. لو المهمة لغيرك، وجّهها لصاحبها باسمه." },
           { role: "user", content: "محادثة غرفة الفريق:\n" + transcript + "\n\nردك كبوت بلا كود:" },
         ] }) });
