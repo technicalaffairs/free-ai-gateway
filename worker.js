@@ -170,7 +170,7 @@ async function teamPost(request, env, ctx) {
   const id = ins.meta.last_row_id;
   // Bala Code answers in the room when Sameh or the leader speaks, unless addressed to another bot only.
   const addressedOther = /ميمو|بيكاتشو|زيكو/.test(content) && !/بلا\s*كود/.test(content);
-  if ((sender === "سامح" || sender === "بيكاتشو") && !addressedOther) {
+  if (sender !== "بلا كود" && (/بلا\s*كود/.test(content) || ((sender === "سامح" || sender === "بيكاتشو") && !addressedOther))) {
     ctx.waitUntil((async () => {
       const { results } = await env.DB.prepare("SELECT sender, content FROM team_messages ORDER BY id DESC LIMIT 30").all();
       const transcript = results.reverse().map(m => m.sender + ": " + m.content.slice(0, 2000)).join("\n");
