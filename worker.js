@@ -172,8 +172,8 @@ async function teamPost(request, env, ctx) {
   const addressedOther = /ميمو|بيكاتشو|زيكو/.test(content) && !/بلا\s*كود/.test(content);
   if (sender !== "بلا كود" && (/بلا\s*كود/.test(content) || ((sender === "سامح" || sender === "بيكاتشو") && !addressedOther))) {
     ctx.waitUntil((async () => {
-      const { results } = await env.DB.prepare("SELECT sender, content FROM team_messages ORDER BY id DESC LIMIT 30").all();
-      const transcript = results.reverse().map(m => m.sender + ": " + m.content.slice(0, 2000)).join("\n");
+      const { results } = await env.DB.prepare("SELECT sender, content FROM team_messages ORDER BY id DESC LIMIT 12").all();
+      const transcript = results.reverse().map(m => m.sender + ": " + m.content.slice(0, 800)).join("\n");
       const inner = new Request(request.url, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ session: "team-room-" + id, messages: [
           { role: "system", content: "أنت بلا كود، المبرمج والباحث في فريق سامح، وقائد الفريق بيكاتشو. دي غرفة الفريق المشتركة وكل الرسايل ظاهرة للكل وبتتحفظ. اقرا المحادثة ورد بذكاء على آخر رسالة في اختصاصك، بالمصري العامي وباختصار، وما تكررش كلام غيرك. لو المهمة لغيرك، وجّهها لصاحبها باسمه." },
@@ -182,7 +182,7 @@ async function teamPost(request, env, ctx) {
       const res = await chat(inner, env, ctx).catch(() => null);
       const data = res ? await res.json().catch(() => null) : null;
       const reply = data && data.choices && data.choices[0] && data.choices[0].message.content;
-      if (reply) await env.DB.prepare("INSERT INTO team_messages (sender, content, ts) VALUES (?, ?, ?)").bind("بلا كود", String(reply).slice(0, 8000), Date.now()).run();
+      await env.DB.prepare("INSERT INTO team_messages (sender, content, ts) VALUES (?, ?, ?)").bind("بلا كود", String(reply || "أنا موجود يا سامح، بس النماذج مشغولة دلوقتي. ابعت تاني بعد شوية وأرد عليك.").slice(0, 8000), Date.now()).run();
     })());
   }
   return json({ ok: true, id });
