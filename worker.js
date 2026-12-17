@@ -238,7 +238,7 @@ async function load(){const code=$("code").value.trim();if(!code)return;try{loca
  const r=await fetch("/team/messages?after="+last,{headers:{"x-team-code":code}});if(!r.ok){$("st").textContent="الكود غلط أو الاتصال فشل ("+r.status+")";return}
  const d=await r.json();for(const m of d.messages){last=m.id;const div=document.createElement("div");div.className="msg";
  const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";who.style.color={"سامح":"#FF7A1A","بيكاتشو":"#FFD60A","ميمو":"#4CC9F0","بلا كود":"#80ED99","زيكو":"#F72585"}[m.sender]||"inherit";div.appendChild(who);
- div.appendChild(document.createTextNode(m.content));$("list").appendChild(div)}window.scrollTo(0,document.body.scrollHeight)}
+ if(m.content.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent=m.content.slice(0,220)+"… (دوس لعرض الكل)";det.appendChild(sum);det.appendChild(document.createTextNode(m.content));div.appendChild(det)}else div.appendChild(document.createTextNode(m.content));$("list").appendChild(div)}window.scrollTo(0,document.body.scrollHeight)}
 $("send").onclick=async()=>{const content=$("text").value.trim();if(!content)return;
  const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender:$("sender").value,content})});
  if(r.ok){$("text").value="";$("st").textContent="اتحفظت ✅";load()}else $("st").textContent="ما اتبعتتش، شيك على الكود"};
