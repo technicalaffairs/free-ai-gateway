@@ -99,6 +99,7 @@ export default {
       if (url.pathname === "/team/messages" && request.method === "GET") return await teamList(request, env, url);
       if (url.pathname === "/team/message" && request.method === "POST") return await teamPost(request, env, ctx);
       if (url.pathname === "/team/file" && request.method === "POST") return await teamFile(request, env, ctx);
+      if (url.pathname.startsWith("/team/download/") && request.method === "GET") return await teamDownload(request, env, url);
 
       if (!authorised(request, env)) return json({ error: "Wrong or missing gateway key" }, 401);
 
@@ -200,11 +201,25 @@ async function teamFile(request, env, ctx) {
     if (/\.(xlsx|docx|pptx)$/i.test(name)) text = await extractOfficeText(bytes.buffer);
     else text = new TextDecoder().decode(bytes).replace(/<[^>]+>/g, " ").replace(/[ \t]+/g, " ");
   } catch (e) { text = ""; }
+  await ensureSchema(env);
+  const fins = await env.DB.prepare("INSERT INTO team_files (name, data, ts) VALUES (?, ?, ?)").bind(name, String(body.data), Date.now()).run();
+  const fileId = fins.meta.last_row_id;
   const note = String(body.note || "").trim();
-  const content = (note ? note + "\n" : "") + "📎 ملف مرفق: " + name + "\n" + (text.trim() ? text.trim().slice(0, 30000) : "[ما طلعش نص مقروء من الملف]");
+  const content = (note ? note + "\n" : "") + "📎 ملف مرفق: " + name + " [file:" + fileId + "]\n" + (text.trim() ? text.trim().slice(0, 30000) : "[ما طلعش نص مقروء من الملف]");
   const inner = new Request(request.url, { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ code: body.code, sender, content }) });
   return teamPost(inner, env, ctx);
+}
+
+async function teamDownload(request, env, url) {
+  const code = url.searchParams.get("code") || "";
+  if (!(await teamAuthed(request, { code }))) return json({ error: "bad team code" }, 401);
+  await ensureSchema(env);
+  const id = Number(url.pathname.split("/").pop());
+  const row = await env.DB.prepare("SELECT name, data FROM team_files WHERE id = ?").bind(id).first();
+  if (!row) return json({ error: "not found" }, 404);
+  const bytes = Uint8Array.from(atob(row.data), c => c.charCodeAt(0));
+  return new Response(bytes, { headers: { "Content-Type": "application/octet-stream", "Content-Disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(row.name) } });
 }
 const TEAM_PAGE = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>غرفة الفريق — بلا كود</title>
 <style>
@@ -238,6 +253,15 @@ async function load(){const code=$("code").value.trim();if(!code)return;try{loca
  const r=await fetch("/team/messages?after="+last,{headers:{"x-team-code":code}});if(!r.ok){$("st").textContent="الكود غلط أو الاتصال فشل ("+r.status+")";return}
  const d=await r.json();for(const m of d.messages){last=m.id;const div=document.createElement("div");div.className="msg";
  const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";who.style.color={"سامح":"#FF7A1A","بيكاتشو":"#FFD60A","ميمو":"#4CC9F0","بلا كود":"#80ED99","زيكو":"#F72585"}[m.sender]||"inherit";div.appendChild(who);
+ const fm=m.content.match(/📎 ملف مرفق: (.+?) \[file:(\d+)\]/);
+ if(fm){const card=document.createElement("div");card.style.cssText="border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--surface);display:flex;gap:12px;align-items:center;flex-wrap:wrap";
+ const nm=document.createElement("b");nm.textContent="📎 "+fm[1];card.appendChild(nm);
+ const dl=document.createElement("a");dl.textContent="تنزيل الملف";dl.href="/team/download/"+fm[2]+"?code="+encodeURIComponent($("code").value.trim());dl.style.cssText="color:var(--accent);font-weight:700";card.appendChild(dl);
+ div.appendChild(card);
+ const rest=m.content.replace(fm[0],"").trim();
+ if(rest.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent="محتوى الملف (دوس للعرض)";det.appendChild(sum);det.appendChild(document.createTextNode(rest));div.appendChild(det)}
+ else if(rest)div.appendChild(document.createTextNode(rest));
+ $("list").appendChild(div);continue}
  if(m.content.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent=m.content.slice(0,220)+"… (دوس لعرض الكل)";det.appendChild(sum);det.appendChild(document.createTextNode(m.content));div.appendChild(det)}else div.appendChild(document.createTextNode(m.content));$("list").appendChild(div)}window.scrollTo(0,document.body.scrollHeight)}
 $("send").onclick=async()=>{const content=$("text").value.trim();if(!content)return;
  const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender:$("sender").value,content})});
@@ -938,6 +962,7 @@ async function ensureSchema(env) {
     env.DB.prepare("CREATE TABLE IF NOT EXISTS summaries (project TEXT PRIMARY KEY, text TEXT, upto INTEGER, ts INTEGER)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS blobs_mid ON blobs (mid)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS blobs_project ON blobs (project)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS team_files (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, data TEXT, ts INTEGER)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS team_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, content TEXT, ts INTEGER)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS media (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT, mid INTEGER, key TEXT, type TEXT, ts INTEGER)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS media_mid ON media (mid)"),
