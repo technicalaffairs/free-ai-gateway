@@ -262,7 +262,7 @@ async function load(){const code=$("code").value.trim();if(!code)return;try{loca
  if(rest.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent="محتوى الملف (دوس للعرض)";det.appendChild(sum);det.appendChild(document.createTextNode(rest));div.appendChild(det)}
  else if(rest)div.appendChild(document.createTextNode(rest));
  $("list").appendChild(div);continue}
- if(m.content.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent=m.content.slice(0,220)+"… (دوس لعرض الكل)";det.appendChild(sum);det.appendChild(document.createTextNode(m.content));div.appendChild(det)}else div.appendChild(document.createTextNode(m.content));$("list").appendChild(div)}window.scrollTo(0,document.body.scrollHeight)}
+ if(m.content.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent=m.content.slice(0,220)+"… (دوس لعرض الكل)";det.appendChild(sum);det.appendChild(document.createTextNode(m.content));div.appendChild(det)}else div.appendChild(document.createTextNode(m.content));$("list").appendChild(div)}if(window.__firstLoad===undefined||window.__nearBottom)window.scrollTo(0,document.body.scrollHeight);window.__firstLoad=false}
 $("send").onclick=async()=>{const content=$("text").value.trim();if(!content)return;
  const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender:$("sender").value,content})});
  if(r.ok){$("text").value="";$("st").textContent="اتحفظت ✅";load()}else $("st").textContent="ما اتبعتتش، شيك على الكود"};
@@ -276,6 +276,7 @@ $("reviewSel").onclick=async()=>{const t=selected().join("\\n---\\n");if(!t)retu
  $("st").textContent=r.ok?"اتبعتت للمراجعة ✅":"فشل الإرسال";load()};
 try{if(localStorage.getItem("teamTheme")==="light")document.body.classList.add("light")}catch(e){}
 $("theme").onclick=()=>{document.body.classList.toggle("light");try{localStorage.setItem("teamTheme",document.body.classList.contains("light")?"light":"dark")}catch(e){}};
+window.__nearBottom=true;window.addEventListener("scroll",()=>{window.__nearBottom=(window.innerHeight+window.scrollY>document.body.scrollHeight-160)});
 load();setInterval(load,4000);
 </script></body></html>`;
 
