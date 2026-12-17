@@ -171,7 +171,7 @@ async function teamPost(request, env, ctx) {
   // Bala Code answers in the room when Sameh or the leader speaks, unless addressed to another bot only.
   const addressedOther = /ميمو|بيكاتشو|زيكو/.test(content) && !/بلا\s*كود/.test(content);
   if (sender !== "بلا كود" && (/بلا\s*كود/.test(content) || ((sender === "سامح" || sender === "بيكاتشو") && !addressedOther))) {
-    ctx.waitUntil((async () => {
+    await (async () => {
       const { results } = await env.DB.prepare("SELECT sender, content FROM team_messages ORDER BY id DESC LIMIT 12").all();
       const transcript = results.reverse().map(m => m.sender + ": " + m.content.slice(0, 800)).join("\n");
       const inner = new Request(request.url, { method: "POST", headers: { "Content-Type": "application/json" },
@@ -183,7 +183,7 @@ async function teamPost(request, env, ctx) {
       const data = res ? await res.json().catch(() => null) : null;
       const reply = data && data.choices && data.choices[0] && data.choices[0].message.content;
       await env.DB.prepare("INSERT INTO team_messages (sender, content, ts) VALUES (?, ?, ?)").bind("بلا كود", String(reply || "أنا موجود يا سامح، بس النماذج مشغولة دلوقتي. ابعت تاني بعد شوية وأرد عليك.").slice(0, 8000), Date.now()).run();
-    })());
+    })().catch(() => {});
   }
   return json({ ok: true, id });
 }
