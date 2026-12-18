@@ -144,7 +144,18 @@ const TEAM_ROLES = {
   "ميمو": "فيس وإنستجرام ونشر سوشيال",
   "بلا كود": "مبرمج وباحث، مراجعة كود وملفات",
   "زيكو": "مساعدة ومراجعة",
+  "Gemini": "نموذج مشارك — ناديه بـ @Gemini",
+  "Groq": "نموذج مشارك — ناديه بـ @Groq",
+  "Coder": "نموذج برمجة مشارك — ناديه بـ @Coder",
+  "Qwen": "نموذج مشارك — ناديه بـ @Qwen",
 };
+// Gateway models as independent room members: reply only when سامح/بيكاتشو mention them.
+const TEAM_MODELS = [
+  { sender: "Gemini", provider: "gemini-4", mention: /@gemini|جيمني|جيميني|\bgemini\b/i },
+  { sender: "Groq", provider: "groq", mention: /@groq|جروك|\bgroq\b/i },
+  { sender: "Coder", provider: "or-coder", mention: /@coder|كودر|\bcoder\b/i },
+  { sender: "Qwen", provider: "groq-qwen", mention: /@qwen|كوين|\bqwen\b/i },
+];
 async function teamAuthed(request, body) {
   const code = request.headers.get("x-team-code") || (body && body.code) || "";
   if (!code) return false;
@@ -169,8 +180,24 @@ async function teamPost(request, env, ctx) {
   const ins = await env.DB.prepare("INSERT INTO team_messages (sender, content, ts) VALUES (?, ?, ?)").bind(sender, content, Date.now()).run();
   const id = ins.meta.last_row_id;
   // Bala Code answers in the room when Sameh or the leader speaks, unless addressed to another bot only.
-  const addressedOther = /ميمو|بيكاتشو|زيكو/.test(content) && !/بلا\s*كود/.test(content);
-  if (sender !== "بلا كود" && (/بلا\s*كود/.test(content) || ((sender === "سامح" || sender === "بيكاتشو") && !addressedOther))) {
+  const mentionedModels = (sender === "سامح" || sender === "بيكاتشو") ? TEAM_MODELS.filter(m => m.mention.test(content)) : [];
+  for (const model of mentionedModels) {
+    await (async () => {
+      const { results } = await env.DB.prepare("SELECT sender, content FROM team_messages ORDER BY id DESC LIMIT 12").all();
+      const transcript = results.reverse().map(m => m.sender + ": " + m.content.slice(0, 2000)).join("\n");
+      const inner = new Request(request.url, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session: "team-room-" + id + "-" + model.sender, only: model.provider, messages: [
+          { role: "system", content: "أنت " + model.sender + "، نموذج مشارك في غرفة قيادة سامح مع بيكاتشو القائد وميمو وبلا كود وزيكو ونماذج تانية. سامح ناداك باسمك، اقرا المحادثة والملفات المرفقة فيها ورد بنفسك بالمصري العامي وباختصار، وما تكررش كلام غيرك. ما تناديش نماذج تانية." },
+          { role: "user", content: "محادثة غرفة الفريق:\n" + transcript + "\n\nردك كـ" + model.sender + ":" },
+        ] }) });
+      const res = await chat(inner, env, ctx).catch(() => null);
+      const data = res ? await res.json().catch(() => null) : null;
+      const reply = data && data.choices && data.choices[0] && data.choices[0].message.content;
+      await env.DB.prepare("INSERT INTO team_messages (sender, content, ts) VALUES (?, ?, ?)").bind(model.sender, String(reply || "أنا موجود يا سامح، بس مزودي مشغول دلوقتي. ناديني تاني بعد شوية.").slice(0, 8000), Date.now()).run();
+    })().catch(() => {});
+  }
+  const addressedOther = (/ميمو|بيكاتشو|زيكو/.test(content) || mentionedModels.length) && !/بلا\s*كود/.test(content);
+  if (sender !== "بلا كود" && !TEAM_MODELS.some(m => m.sender === sender) && (/بلا\s*كود/.test(content) || ((sender === "سامح" || sender === "بيكاتشو") && !addressedOther))) {
     await (async () => {
       const { results } = await env.DB.prepare("SELECT sender, content FROM team_messages ORDER BY id DESC LIMIT 12").all();
       const transcript = results.reverse().map(m => m.sender + ": " + m.content.slice(0, 800)).join("\n");
@@ -277,7 +304,7 @@ button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--
 <h2>منصات خارجية</h2><div id="sideExternal"></div>
 <h2>محتاج تضيفها</h2><div id="sideNeeded"></div>
 <div class="row"><button id="addModel" class="ghost">إضافة نموذج</button></div>
-<h2>المنصات</h2><div class="bar" id="platforms"></div>
+<h2>أعضاء النماذج — دوس تناديه</h2><div class="bar" id="modelMembers"></div><div class="small">النماذج دي مشاركة في الشات: ناديها بـ @Gemini أو @Groq أو @Coder أو @Qwen وهترد باسمها وتقرأ الملفات.</div><h2>المنصات</h2><div class="bar" id="platforms"></div>
 <div class="row"><button id="copyQ" class="ghost">انسخ السؤال للكل</button></div>
 <div class="small">المنصات الخارجية لا ترد تلقائيًا داخل الغرفة (لا يوجد API مجاني)؛ الرد التلقائي من الفريق وبلا كود فقط. دوس «تعديل» لضبط رابط حسابك مرة واحدة.</div>
 <h2>حالة السوشيال والجروبات</h2><div class="bar" id="social"></div>
@@ -309,7 +336,7 @@ $("code").oninput=()=>{last=0;$("list").innerHTML="";load()};
 async function load(){const code=$("code").value.trim();if(!code)return;try{localStorage.setItem("teamCode",code)}catch(e){}
  const r=await fetch("/team/messages?after="+last,{headers:{"x-team-code":code}});if(!r.ok){$("st").textContent="الكود غلط أو الاتصال فشل ("+r.status+")";return}
  const d=await r.json();for(const m of d.messages){last=m.id;const div=document.createElement("div");div.className="msg";
- const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";who.style.color={"سامح":"#FF7A1A","بيكاتشو":"#FFD60A","ميمو":"#4CC9F0","بلا كود":"#80ED99","زيكو":"#F72585"}[m.sender]||"inherit";div.appendChild(who);
+ const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";who.style.color={"سامح":"#FF7A1A","بيكاتشو":"#FFD60A","ميمو":"#4CC9F0","بلا كود":"#80ED99","زيكو":"#F72585","Gemini":"#4285F4","Groq":"#F55036","Coder":"#76B900","Qwen":"#615CED"}[m.sender]||"inherit";div.appendChild(who);
  const fm=m.content.match(/📎 ملف مرفق: (.+?) \[file:(\d+)\]/);
  if(fm){const card=document.createElement("div");card.style.cssText="border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--surface);display:flex;gap:12px;align-items:center;flex-wrap:wrap";
  const nm=document.createElement("b");nm.textContent="📎 "+fm[1];card.appendChild(nm);
@@ -334,6 +361,7 @@ $("addModel").onclick=()=>{const name=prompt("اسم النموذج أو الم�
 $("sideToggle").onclick=()=>{$("sidebar").classList.toggle("open")};$("profToggle").onclick=()=>{$("profile").classList.toggle("open")};
 function platLinks(){try{return JSON.parse(localStorage.getItem("platLinks"))||{}}catch(e){return{}}}
 function renderPlat(){const saved=platLinks();$("platforms").innerHTML="";for(const [name,def] of PLAT){const url=saved[name]||def;const d=document.createElement("div");d.className="pcard";const b=document.createElement("b");b.textContent=name;d.appendChild(b);const a=document.createElement("a");a.textContent="افتح في تبويب جديد";a.href=url;a.target="_blank";a.rel="noopener";d.appendChild(a);const e=document.createElement("button");e.className="ghost";e.textContent="تعديل الرابط";e.onclick=()=>{const v=prompt("رابط "+name,url==="#"?"":url);if(v!==null){const m=platLinks();m[name]=v.trim()||"#";try{localStorage.setItem("platLinks",JSON.stringify(m))}catch(x){}renderPlat()}};d.appendChild(document.createTextNode(" "));d.appendChild(e);$("platforms").appendChild(d)}if(typeof renderSidebar==="function")renderSidebar()}
+for(const tag of ["Gemini","Groq","Coder","Qwen"]){const b=document.createElement("button");b.className="ghost";b.textContent="@"+tag;b.onclick=()=>{const t=$("text");t.value=(t.value.trim()?t.value.trim()+" ":"")+"@"+tag+" ";t.focus()};$("modelMembers").appendChild(b)}
 renderPlat();renderSidebar();
 $("copyQ").onclick=async()=>{const t=$("text").value.trim();if(!t){$("st").textContent="اكتب السؤال الأول";return}await navigator.clipboard.writeText(t);$("st").textContent="اتنسخ السؤال، الصقه في أي منصة ✅"};
 function socialCards(){try{return JSON.parse(localStorage.getItem("socialCards"))||[]}catch(e){return[]}}
