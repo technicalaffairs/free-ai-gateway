@@ -220,13 +220,29 @@ async function teamProcessPending(env, ctx, requestUrl) {
     if (!claim.meta.changes) return;
     try {
       const reply = await teamGenerateReply(env, ctx, requestUrl, job);
-      await env.DB.prepare("INSERT INTO team_messages (sender, content, ts) VALUES (?, ?, ?)").bind(job.sender, reply, Date.now()).run();
+      let suppress = false;
+      if (reply.busy) {
+        const last = await env.DB.prepare("SELECT content, ts FROM team_messages WHERE sender = ? ORDER BY id DESC LIMIT 1").bind(job.sender).first();
+        suppress = !!(last && Date.now() - last.ts < 600000 && /مزودي مشغول|النماذج مشغولة/.test(last.content));
+      }
+      if (!suppress) await env.DB.prepare("INSERT INTO team_messages (sender, content, ts) VALUES (?, ?, ?)").bind(job.sender, reply.text, Date.now()).run();
       await env.DB.prepare("DELETE FROM team_pending WHERE id = ?").bind(job.id).run();
     } catch (e) {
       await env.DB.prepare("UPDATE team_pending SET status = 'pending', ts = ? WHERE id = ?").bind(Date.now(), job.id).run();
     }
   }));
 }
+const TEAM_FALLBACKS = {
+  "Gemini": ["gemini-36", "gemini-lite", "gemma", "groq"],
+  "Groq": ["groq", "groq-20b", "gemini-lite", "gemma"],
+  "Coder": ["or-coder", "kilo", "groq", "gemini-36"],
+  "Qwen": ["groq-qwen", "groq", "gemma", "kilo"],
+  "Gemma": ["gemma", "gemini-lite", "groq-20b", "kilo"],
+  "GLM": ["or-glm", "kilo", "groq", "gemini-lite"],
+  "Kimi": ["cf-kimi", "kilo", "groq", "gemma"],
+  "Kilo": ["kilo", "groq", "gemma", "gemini-lite"],
+  "بلا كود": ["groq", "gemini-36", "gemini-lite", "gemma"],
+};
 async function teamGenerateReply(env, ctx, requestUrl, job) {
   const isBala = job.sender === "بلا كود";
   const { results } = await env.DB.prepare("SELECT sender, content FROM team_messages ORDER BY id DESC LIMIT 12").all();
@@ -234,21 +250,36 @@ async function teamGenerateReply(env, ctx, requestUrl, job) {
   const system = isBala
     ? "أنت بلا كود، المبرمج والباحث في فريق سامح، وقائد الفريق بيكاتشو. دي غرفة الفريق المشتركة وكل الرسايل ظاهرة للكل وبتتحفظ. اقرا المحادثة ورد بذكاء على آخر رسالة في اختصاصك، بالمصري العامي وباختصار، وما تكررش كلام غيرك. لو المهمة لغيرك، وجّهها لصاحبها باسمه."
     : "أنت " + job.sender + "، نموذج مشارك في غرفة قيادة سامح مع بيكاتشو القائد وميمو وبلا كود وزيكو ونماذج تانية. سامح ناداك باسمك، اقرا المحادثة والملفات المرفقة فيها ورد بنفسك بالمصري العامي وباختصار، وما تكررش كلام غيرك. ما تناديش نماذج تانية.";
-  const payload = { session: "team-room-" + job.msg_id + (isBala ? "" : "-" + job.sender), messages: [
+  // Fallback chain instead of one forced provider: the old payload.only =
+  // "gemini-4" could never succeed because gemini-4's own timeout is 30s
+  // while the reply race below cut at 25s, so Gemini always posted the
+  // busy note. Fast providers first, 7s cap each, 4 tries inside the race.
+  const payload = { session: "team-room-" + job.msg_id + (isBala ? "" : "-" + job.sender),
+    route: TEAM_FALLBACKS[job.sender] || [job.provider].filter(Boolean),
+    providerTimeoutMs: 7000, max_tokens: 1024,
+    messages: [
     { role: "system", content: system },
     { role: "user", content: "محادثة غرفة الفريق:\n" + transcript + "\n\nردك كـ" + (isBala ? "بوت بلا كود" : job.sender) + ":" },
   ] };
-  if (job.provider) payload.only = job.provider;
   const inner = new Request(requestUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
   const gen = (async () => {
     const res = await chat(inner, env, ctx).catch(() => null);
     const data = res ? await res.json().catch(() => null) : null;
-    return data && data.choices && data.choices[0] && data.choices[0].message.content;
+    const text = data && data.choices && data.choices[0] && data.choices[0].message.content;
+    if (!text) return null;
+    // Identity rule: if a fallback model actually answered, say so.
+    const primary = (TEAM_FALLBACKS[job.sender] || [])[0];
+    if (!isBala && data.provider && primary && data.provider !== primary) {
+      const info = MODEL_INFO[data.provider];
+      return "(ردّ عليك فعليًا نموذج " + (info ? info.name : data.model || data.provider) + " لأن مزودي الأساسي مشغول)\n" + text;
+    }
+    return text;
   })();
-  const reply = await Promise.race([gen, new Promise(r => setTimeout(() => r(null), 25000))]);
-  return String(reply || (isBala
+  const reply = await Promise.race([gen, new Promise(r => setTimeout(() => r(null), 29000))]);
+  if (reply) return { text: String(reply).slice(0, 8000), busy: false };
+  return { text: isBala
     ? "أنا موجود يا سامح، بس النماذج مشغولة دلوقتي. ابعت تاني بعد شوية وأرد عليك."
-    : "أنا موجود يا سامح، بس مزودي مشغول دلوقتي. ناديني تاني بعد شوية.")).slice(0, 8000);
+    : "أنا موجود يا سامح، بس مزودي مشغول دلوقتي. ناديني تاني بعد شوية.", busy: true };
 }
 
 async function teamFile(request, env, ctx) {
@@ -623,7 +654,7 @@ async function chat(request, env, ctx) {
   const task = body.task && ROUTES[body.task] ? body.task : detectTask(newTurns);
   const tried = [];
   // Optional: "only" forces one provider, "skip" leaves some out (handy for testing fallback).
-  let route = body.only ? [body.only] : ROUTES[task];
+  let route = Array.isArray(body.route) && body.route.length ? body.route : body.only ? [body.only] : ROUTES[task];
   if (Array.isArray(body.skip)) route = route.filter(id => !body.skip.includes(id));
   // Deep mode: strongest models first, whatever the task.
   if (body.deep && !body.only) route = [...new Set(["or-coder", "gemini-4", "kilo", ...route])];
@@ -731,7 +762,7 @@ function identityPrompt(p) {
 async function callProvider(p, messages, env, body, skipIdentity) {
   const msgs = skipIdentity ? messages : [{ role: "system", content: identityPrompt(p) }, ...messages];
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), p.timeoutMs || TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), Math.min(p.timeoutMs || TIMEOUT_MS, body.providerTimeoutMs || Infinity));
   try {
     if (p.type === "cloudflare") {
       const out = await env.AI.run(p.model, { messages: textOnly(msgs), max_tokens: Math.max(body.max_tokens || 1024, p.maxTokens || 0) });
@@ -829,7 +860,7 @@ function sseParser() {
 async function startProviderStream(p, messages, env, body) {
   const msgs = [{ role: "system", content: identityPrompt(p) }, ...messages];
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), p.timeoutMs || TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), Math.min(p.timeoutMs || TIMEOUT_MS, body.providerTimeoutMs || Infinity));
   try {
     if (p.type === "cloudflare") {
       const stream = await env.AI.run(p.model, { messages: textOnly(msgs), max_tokens: Math.max(body.max_tokens || 1024, p.maxTokens || 0), stream: true });
