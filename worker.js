@@ -241,7 +241,11 @@ async function teamPost(request, env, ctx) {
   const splitList = Array.isArray(body.split) ? [...new Set(body.split.filter(participant))].slice(0, 12) : [];
   const discList = Array.isArray(body.discussion) ? [...new Set(body.discussion.filter(participant))].slice(0, 12) : [];
   const canLead = sender === "سامح" || sender === "بيكاتشو";
-  const isDisc = discList.length >= 1 && canLead;
+  // Discussion is the default/normal mode, but naming ONE model with @Tag
+  // means talk to it directly — no rounds. Unchecking everyone also sends
+  // a plain message (empty discussion list falls through to normal flow).
+  const atMentions = content.match(/@(gemini|groq|coder|qwen|gemma|glm|kimi|kilo)\b/gi) || [];
+  const isDisc = discList.length >= 1 && canLead && atMentions.length !== 1;
   const isSplit = !isDisc && splitList.length >= 1 && canLead;
   const isMeeting = !isDisc && !isSplit && meetingList.length >= 1 && canLead;
   const threadId = await teamThreadId(env, body.thread_id);
@@ -790,12 +794,12 @@ main{display:flex;flex-direction:column;height:calc(100dvh - 32px);min-height:0}
 </header><div id="searchResults"></div>
 <div id="pinnedBox"><b>📌 المثبتة</b><div id="pinnedList"></div></div>
 <div id="list"></div>
-<div id="composer"><div class="row" id="meetingRow" style="display:none"><input type="checkbox" id="meetingMode" style="display:none"><b>اجتماع — اختار المشاركين:</b><span id="meetingModels"></span></div><div class="row" id="splitRow" style="display:none"><input type="checkbox" id="splitMode" style="display:none"><b>🧩 مهمة مقسمة — اختار المشاركين:</b><span id="splitModels"></span></div><div class="row" id="discRow" style="display:none"><input type="checkbox" id="discMode" style="display:none"><b>💬 نقاش جولتين — اختار المشاركين:</b><span id="discModels"></span></div>
+<div id="composer"><div class="row" id="meetingRow" style="display:none"><input type="checkbox" id="meetingMode" style="display:none"><b>اجتماع — اختار المشاركين:</b><span id="meetingModels"></span></div><div class="row" id="splitRow" style="display:none"><input type="checkbox" id="splitMode" style="display:none"><b>🧩 مهمة مقسمة — اختار المشاركين:</b><span id="splitModels"></span></div><div class="row" id="discRow" style="display:none"><input type="checkbox" id="discMode" style="display:none"><b>💬 نقاش (الوضع العادي) جولتين — اختار المشاركين، أو نادي نموذج واحد بـ @Tag يرد لوحده، أو شيل كل العلامات لرسالة عادية:</b><span id="discModels"></span></div>
 <div id="replyBar"><span class="qtext" id="replyBarText"></span><button id="replyCancel" class="ghost" style="padding:2px 10px;min-height:0;font-size:12px">إلغاء الرد ✕</button></div>
 <textarea id="text" placeholder="اكتب رسالتك للفريق…"></textarea>
 <div id="drop">اسحب ملفات هنا أو الصقها (Ctrl+V) أو اخترها — أنواع مسموحة: pdf, docx, xlsx, pptx, txt, csv, md, html, json, png, jpg, jpeg, gif, webp, mp3, mp4 — حد أقصى 10 ملفات، 8MB للملف.</div>
 <div id="preview"></div>
-<div class="row"><button id="send">ابعت</button><label>📎 ارفق ملفات <input id="files" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.md,.html,.json,.png,.jpg,.jpeg,.gif,.webp,.mp3,.mp4"></label><span class="seg" role="tablist"><button id="modeNormal" class="active" type="button">عادي</button><button id="modeMeeting" type="button">اجتماع</button><button id="modeSplit" type="button">🧩 مهمة مقسمة</button><button id="modeDisc" type="button">💬 نقاش</button></span><span id="st"></span></div></div></main>
+<div class="row"><button id="send">ابعت</button><label>📎 ارفق ملفات <input id="files" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.md,.html,.json,.png,.jpg,.jpeg,.gif,.webp,.mp3,.mp4"></label><span class="seg" role="tablist"><button id="modeDisc" class="active" type="button">💬 نقاش (العادي)</button><button id="modeMeeting" type="button">اجتماع</button><button id="modeSplit" type="button">🧩 مهمة مقسمة</button></span><span id="st"></span></div></div></main>
 <script>
 window.addEventListener("error",e=>{try{let b=document.getElementById("errBanner");if(!b){b=document.createElement("div");b.id="errBanner";b.style.cssText="position:fixed;top:0;left:0;right:0;z-index:999;background:#B91C1C;color:#fff;padding:10px;text-align:center;font-weight:700";document.body.appendChild(b)}b.textContent="حصل خطأ في جزء من الغرفة: "+(e.message||"غير معروف")+" — اعمل تحديث قوي Ctrl+F5، ولو استمر بلغ بيكاتشو"}catch(_){}});
 let last=0;let curThread=1;try{curThread=Number(localStorage.getItem("teamThread"))||1}catch(e){}const $=id=>document.getElementById(id);
@@ -899,8 +903,8 @@ $("searchClear").onclick=()=>{$("search").value="";$("searchResults").innerHTML=
 function buildSel(cls,boxId,key){let saved=null;try{const v=JSON.parse(localStorage.getItem(key));if(Array.isArray(v))saved=v}catch(e){}
  for(const n of ["بيكاتشو","ميمو","زيكو","Groq","Qwen","Gemini","Coder","Gemma","GLM","Kimi","Kilo","بلا كود"]){const l=document.createElement("label");l.style.marginInlineEnd="8px";const c=document.createElement("input");c.type="checkbox";c.className=cls;c.value=n;c.checked=saved?saved.includes(n):true;c.onchange=()=>{try{localStorage.setItem(key,JSON.stringify([...document.querySelectorAll("."+cls+":checked")].map(x=>x.value)))}catch(e){}};l.appendChild(c);l.appendChild(document.createTextNode(" "+(["بيكاتشو","ميمو","زيكو","بلا كود"].includes(n)?n:"@"+n)));$(boxId).appendChild(l)}}
 buildSel("meetSel","meetingModels","teamMeetSel");buildSel("splitSel","splitModels","teamSplitSel");buildSel("discSel","discModels","teamDiscSel");
-function setMode(m){$("meetingMode").checked=m==="meeting";$("splitMode").checked=m==="split";$("discMode").checked=m==="disc";$("meetingRow").style.display=m==="meeting"?"flex":"none";$("splitRow").style.display=m==="split"?"flex":"none";$("discRow").style.display=m==="disc"?"flex":"none";$("modeNormal").classList.toggle("active",m==="normal");$("modeMeeting").classList.toggle("active",m==="meeting");$("modeSplit").classList.toggle("active",m==="split");$("modeDisc").classList.toggle("active",m==="disc")}
-$("modeNormal").onclick=()=>setMode("normal");$("modeMeeting").onclick=()=>setMode("meeting");$("modeSplit").onclick=()=>setMode("split");$("modeDisc").onclick=()=>setMode("disc");setMode("normal");
+function setMode(m){$("meetingMode").checked=m==="meeting";$("splitMode").checked=m==="split";$("discMode").checked=m==="disc";$("meetingRow").style.display=m==="meeting"?"flex":"none";$("splitRow").style.display=m==="split"?"flex":"none";$("discRow").style.display=m==="disc"?"flex":"none";$("modeMeeting").classList.toggle("active",m==="meeting");$("modeSplit").classList.toggle("active",m==="split");$("modeDisc").classList.toggle("active",m==="disc")}
+$("modeMeeting").onclick=()=>setMode("meeting");$("modeSplit").onclick=()=>setMode("split");$("modeDisc").onclick=()=>setMode("disc");setMode("disc");
 async function loadThreads(){const code=$("code").value.trim();if(!code)return;const r=await fetch("/team/threads",{headers:{"x-team-code":code}}).catch(()=>null);if(!r||!r.ok)return;const d=await r.json();const box=$("threads");box.innerHTML="";
  if(!d.threads.some(t=>t.id===curThread))curThread=1;
  for(const t of d.threads){const d2=document.createElement("div");d2.className="sitem";if(t.id===curThread)d2.style.borderColor="var(--accent)";
