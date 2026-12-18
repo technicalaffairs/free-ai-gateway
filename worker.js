@@ -100,6 +100,10 @@ export default {
       if (url.pathname === "/team/message" && request.method === "POST") return await teamPost(request, env, ctx);
       if (url.pathname === "/team/file" && request.method === "POST") return await teamFile(request, env, ctx);
       if (url.pathname.startsWith("/team/download/") && request.method === "GET") return await teamDownload(request, env, url);
+      if (url.pathname === "/team/tasks") return await teamTasks(request, env, url);
+      if (url.pathname === "/team/search" && request.method === "GET") return await teamSearch(request, env, url);
+      if (url.pathname === "/team/pin" && request.method === "POST") return await teamPin(request, env);
+      if (url.pathname === "/team/vote" && request.method === "POST") return await teamVote(request, env);
 
       if (!authorised(request, env)) return json({ error: "Wrong or missing gateway key" }, 401);
 
@@ -176,8 +180,11 @@ async function teamList(request, env, url, ctx) {
   await ensureSchema(env);
   if (ctx && ctx.waitUntil) ctx.waitUntil(teamProcessPending(env, ctx, request.url).catch(() => {}));
   const after = Number(url.searchParams.get("after") || 0);
-  const { results } = await env.DB.prepare("SELECT id, sender, content, ts FROM team_messages WHERE id > ? ORDER BY id ASC LIMIT 200").bind(after).all();
-  return json({ messages: results, roles: TEAM_ROLES });
+  const { results } = await env.DB.prepare("SELECT id, sender, content, ts, pinned, reply_to, meeting FROM team_messages WHERE id > ? ORDER BY id ASC LIMIT 200").bind(after).all();
+  const pinned = (await env.DB.prepare("SELECT id, sender, content, ts FROM team_messages WHERE pinned = 1 ORDER BY id DESC LIMIT 20").all()).results;
+  const status = (await env.DB.prepare("SELECT sender, ok, latency, ts FROM team_model_status").all()).results;
+  const votes = (await env.DB.prepare("SELECT msg_id, votes FROM team_votes").all()).results;
+  return json({ messages: results, roles: TEAM_ROLES, pinned, status, votes });
 }
 async function teamPost(request, env, ctx) {
   const body = await request.json().catch(() => null);
@@ -186,7 +193,9 @@ async function teamPost(request, env, ctx) {
   const content = String(body.content || "").trim().slice(0, 20000);
   if (!TEAM_ROLES[sender] || !content) return json({ error: "unknown sender or empty content" }, 400);
   await ensureSchema(env);
-  const ins = await env.DB.prepare("INSERT INTO team_messages (sender, content, ts) VALUES (?, ?, ?)").bind(sender, content, Date.now()).run();
+  const meetingList = Array.isArray(body.meeting) ? body.meeting.filter(x => TEAM_MODELS.some(m => m.sender === x) || x === "بلا كود").slice(0, 6) : [];
+  const isMeeting = meetingList.length >= 2 && (sender === "سامح" || sender === "بيكاتشو");
+  const ins = await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, meeting) VALUES (?, ?, ?, ?)").bind(sender, content, Date.now(), isMeeting ? 1 : 0).run();
   const id = ins.meta.last_row_id;
   // Replies run in the background so sending returns instantly. Jobs are
   // persisted in D1 first: a bare ctx.waitUntil was losing replies because
@@ -194,13 +203,15 @@ async function teamPost(request, env, ctx) {
   // the ~30s post-response waitUntil window and got killed before the D1
   // insert. Persisted jobs are re-driven by every /team/messages poll.
   const mentionedModels = (sender === "سامح" || sender === "بيكاتشو") ? TEAM_MODELS.filter(m => m.mention.test(content)) : [];
-  const jobs = mentionedModels.map(m => ({ sender: m.sender, provider: m.provider }));
+  const jobs = isMeeting
+    ? meetingList.map(x => ({ sender: x, provider: (TEAM_MODELS.find(m => m.sender === x) || {}).provider || "", meeting: 1 }))
+    : mentionedModels.map(m => ({ sender: m.sender, provider: m.provider, meeting: 0 }));
   const addressedOther = (/ميمو|بيكاتشو|زيكو/.test(content) || mentionedModels.length) && !/بلا\s*كود/.test(content);
-  if (sender !== "بلا كود" && !TEAM_MODELS.some(m => m.sender === sender) && (/بلا\s*كود/.test(content) || ((sender === "سامح" || sender === "بيكاتشو") && !addressedOther))) {
-    jobs.push({ sender: "بلا كود", provider: "" });
+  if (!isMeeting && sender !== "بلا كود" && !TEAM_MODELS.some(m => m.sender === sender) && (/بلا\s*كود/.test(content) || ((sender === "سامح" || sender === "بيكاتشو") && !addressedOther))) {
+    jobs.push({ sender: "بلا كود", provider: "", meeting: 0 });
   }
   for (const j of jobs) {
-    await env.DB.prepare("INSERT INTO team_pending (msg_id, sender, provider, status, ts) VALUES (?, ?, ?, 'pending', ?)").bind(id, j.sender, j.provider, Date.now()).run();
+    await env.DB.prepare("INSERT INTO team_pending (msg_id, sender, provider, status, ts, meeting) VALUES (?, ?, ?, 'pending', ?, ?)").bind(id, j.sender, j.provider, Date.now(), j.meeting).run();
   }
   if (jobs.length && ctx && ctx.waitUntil) ctx.waitUntil(teamProcessPending(env, ctx, request.url).catch(() => {}));
   return json({ ok: true, id });
@@ -213,19 +224,22 @@ async function teamPost(request, env, ctx) {
 async function teamProcessPending(env, ctx, requestUrl) {
   await ensureSchema(env);
   const { results } = await env.DB.prepare(
-    "SELECT id, msg_id, sender, provider FROM team_pending WHERE status = 'pending' OR (status = 'running' AND ts < ?) ORDER BY id ASC LIMIT 4"
+    "SELECT id, msg_id, sender, provider, meeting FROM team_pending WHERE status = 'pending' OR (status = 'running' AND ts < ?) ORDER BY id ASC LIMIT 4"
   ).bind(Date.now() - 45000).all();
   await Promise.all(results.map(async job => {
     const claim = await env.DB.prepare("UPDATE team_pending SET status = 'running', ts = ? WHERE id = ? AND (status = 'pending' OR ts < ?)").bind(Date.now(), job.id, Date.now() - 45000).run();
     if (!claim.meta.changes) return;
     try {
+      const t0 = Date.now();
       const reply = await teamGenerateReply(env, ctx, requestUrl, job);
+      await env.DB.prepare("INSERT INTO team_model_status (sender, ok, latency, ts) VALUES (?, ?, ?, ?) ON CONFLICT(sender) DO UPDATE SET ok = excluded.ok, latency = excluded.latency, ts = excluded.ts")
+        .bind(job.sender, reply.busy ? 0 : 1, Date.now() - t0, Date.now()).run().catch(() => {});
       let suppress = false;
       if (reply.busy) {
         const last = await env.DB.prepare("SELECT content, ts FROM team_messages WHERE sender = ? ORDER BY id DESC LIMIT 1").bind(job.sender).first();
         suppress = !!(last && Date.now() - last.ts < 600000 && /مزودي مشغول|النماذج مشغولة/.test(last.content));
       }
-      if (!suppress) await env.DB.prepare("INSERT INTO team_messages (sender, content, ts) VALUES (?, ?, ?)").bind(job.sender, reply.text, Date.now()).run();
+      if (!suppress) await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting) VALUES (?, ?, ?, ?, ?)").bind(job.sender, reply.text, Date.now(), job.meeting ? job.msg_id : null, job.meeting ? 2 : 0).run();
       await env.DB.prepare("DELETE FROM team_pending WHERE id = ?").bind(job.id).run();
     } catch (e) {
       await env.DB.prepare("UPDATE team_pending SET status = 'pending', ts = ? WHERE id = ?").bind(Date.now(), job.id).run();
@@ -313,7 +327,61 @@ async function teamDownload(request, env, url) {
   const row = await env.DB.prepare("SELECT name, data FROM team_files WHERE id = ?").bind(id).first();
   if (!row) return json({ error: "not found" }, 404);
   const bytes = Uint8Array.from(atob(row.data), c => c.charCodeAt(0));
+  if (url.searchParams.get("inline")) {
+    const ext = (row.name.split(".").pop() || "").toLowerCase();
+    const types = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", html: "text/html; charset=utf-8", txt: "text/plain; charset=utf-8", md: "text/plain; charset=utf-8", csv: "text/plain; charset=utf-8", json: "application/json", mp3: "audio/mpeg", mp4: "video/mp4", pdf: "application/pdf" };
+    return new Response(bytes, { headers: { "Content-Type": types[ext] || "application/octet-stream", "Content-Security-Policy": "sandbox", "X-Content-Type-Options": "nosniff" } });
+  }
   return new Response(bytes, { headers: { "Content-Type": "application/octet-stream", "Content-Disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(row.name) } });
+}
+async function teamTasks(request, env, url) {
+  const body = request.method === "GET" ? null : await request.json().catch(() => null);
+  if (!(await teamAuthed(request, body || { code: url.searchParams.get("code") || "" }))) return json({ error: "bad team code" }, 401);
+  await ensureSchema(env);
+  if (request.method === "GET") {
+    const { results } = await env.DB.prepare("SELECT id, title, assignee, status, created, updated FROM team_tasks ORDER BY status = 'خلص', id DESC LIMIT 100").all();
+    return json({ tasks: results });
+  }
+  if (request.method === "POST") {
+    const title = String(body.title || "").trim().slice(0, 300);
+    const assignee = String(body.assignee || "").trim();
+    if (!title || !TEAM_ROLES[assignee]) return json({ error: "title/assignee required" }, 400);
+    const ins = await env.DB.prepare("INSERT INTO team_tasks (title, assignee, status, created, updated) VALUES (?, ?, 'جديد', ?, ?)").bind(title, assignee, Date.now(), Date.now()).run();
+    return json({ ok: true, id: ins.meta.last_row_id });
+  }
+  if (request.method === "PATCH") {
+    const id = Number(body.id);
+    if (body.delete) { await env.DB.prepare("DELETE FROM team_tasks WHERE id = ?").bind(id).run(); return json({ ok: true }); }
+    const status = ["جديد", "شغال", "خلص"].includes(body.status) ? body.status : null;
+    if (!id || !status) return json({ error: "id/status required" }, 400);
+    await env.DB.prepare("UPDATE team_tasks SET status = ?, updated = ? WHERE id = ?").bind(status, Date.now(), id).run();
+    return json({ ok: true });
+  }
+  return json({ error: "method" }, 405);
+}
+async function teamSearch(request, env, url) {
+  if (!(await teamAuthed(request, { code: url.searchParams.get("code") || "" }))) return json({ error: "bad team code" }, 401);
+  await ensureSchema(env);
+  const q = String(url.searchParams.get("q") || "").trim().slice(0, 100);
+  if (!q) return json({ messages: [] });
+  const { results } = await env.DB.prepare("SELECT id, sender, content, ts FROM team_messages WHERE content LIKE ? OR sender LIKE ? ORDER BY id DESC LIMIT 50").bind("%" + q + "%", "%" + q + "%").all();
+  return json({ messages: results });
+}
+async function teamPin(request, env) {
+  const body = await request.json().catch(() => null);
+  if (!body || !(await teamAuthed(request, body))) return json({ error: "bad team code" }, 401);
+  await ensureSchema(env);
+  await env.DB.prepare("UPDATE team_messages SET pinned = ? WHERE id = ?").bind(body.pinned ? 1 : 0, Number(body.id)).run();
+  return json({ ok: true });
+}
+async function teamVote(request, env) {
+  const body = await request.json().catch(() => null);
+  if (!body || !(await teamAuthed(request, body))) return json({ error: "bad team code" }, 401);
+  await ensureSchema(env);
+  const id = Number(body.msg_id);
+  await env.DB.prepare("INSERT INTO team_votes (msg_id, votes) VALUES (?, 1) ON CONFLICT(msg_id) DO UPDATE SET votes = votes + 1").bind(id).run();
+  const row = await env.DB.prepare("SELECT votes FROM team_votes WHERE msg_id = ?").bind(id).first();
+  return json({ ok: true, votes: row ? row.votes : 1 });
 }
 const TEAM_PAGE = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>غرفة قيادة سامح — بلا كود</title>
 <style>
@@ -365,6 +433,16 @@ button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--
 #sideToggle,#profToggle{display:none;position:fixed;top:10px;z-index:30}
 #sideToggle{left:10px}#profToggle{right:10px}
 .msg{border-radius:18px}
+.task{border:1px solid var(--border);border-radius:12px;padding:8px 10px;margin:6px 0;background:var(--surface2);text-align:right;font-size:13px}
+.task button{padding:2px 8px;min-height:0;font-size:12px}
+.meetGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin:8px 0}
+.meetCard{border:1px solid var(--border);border-radius:12px;padding:10px;background:var(--surface);white-space:pre-wrap}
+.meetCard button{padding:2px 10px;min-height:0;font-size:12px}
+.pinBtn{padding:1px 8px;min-height:0;font-size:12px;margin-inline-start:6px}
+#pinnedBox{border:1px solid var(--accent);border-radius:12px;padding:8px 12px;margin:8px 0;display:none}
+.fprev{width:100%;margin-top:8px}.fprev img{max-width:100%;border-radius:10px}.fprev iframe{width:100%;height:320px;border:1px solid var(--border);border-radius:10px;background:#fff}
+.fprev table{border-collapse:collapse;font-size:12px}.fprev td{border:1px solid var(--border);padding:4px 8px}
+.mstat{font-size:11px;color:var(--muted);display:block}
 @media(min-width:1101px){body{padding-left:316px;padding-right:328px}}
 @media(max-width:1100px) and (min-width:821px){#profile,#rail{display:none}body{padding-left:316px}}
 @media(max-width:820px){#sidebar{transform:translateX(-105%);transition:transform .2s}#sidebar.open{transform:none}#rail{display:none}#profile{right:0;transform:translateX(105%);transition:transform .2s}#profile.open{transform:none}#sideToggle,#profToggle{display:block}body{padding-top:56px}}
@@ -383,6 +461,10 @@ button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--
 <aside id="profile"><div class="avatar">ب</div><h1>بيكاتشو</h1><div class="small"><span class="dot"></span>متصل — قائد الفريق</div>
 <h2 style="text-align:right">الإعدادات</h2>
 <div class="row"><button id="theme" class="ghost">نهاري / ليلي</button></div>
+<h2 style="text-align:right">لوحة المهام</h2>
+<div class="row"><input id="taskTitle" placeholder="مهمة جديدة…" style="flex:1;min-width:0"></div>
+<div class="row"><select id="taskAssignee"><option>بيكاتشو</option><option>ميمو</option><option>بلا كود</option><option>زيكو</option><option>Gemini</option><option>Groq</option><option>Coder</option><option>Qwen</option><option>Gemma</option><option>GLM</option><option>Kimi</option><option>Kilo</option></select><button id="taskAdd" class="ghost">أضف مهمة</button></div>
+<div id="tasks"></div>
 <h2 style="text-align:right">حالة السوشيال والجروبات</h2><div class="bar" id="social"></div>
 <div class="row"><button id="addSocial" class="ghost">أضف بطاقة حالة</button></div>
 <div class="small" style="text-align:right">تحديث يدوي من ميمو: الاسم، الرابط، الحالة، التاريخ، الخطوة الجاية.</div>
@@ -391,7 +473,11 @@ button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--
 </aside>
 <main><h1>غرفة قيادة سامح</h1><div class="sub">بيكاتشو القائد (يوتيوب وحسابات) · ميمو (فيسبوك/إنستجرام) · بلا كود (برمجة/بحث) · زيكو (مساعدة/مراجعة)</div>
 <div class="row"><input id="code" placeholder="كود الفريق" size="18"><button id="login">دخول وتحميل الشات</button><select id="sender"><option>سامح</option><option>بيكاتشو</option><option>ميمو</option><option>بلا كود</option><option>زيكو</option></select></div>
+<div class="row"><input id="search" placeholder="ابحث في الشات والملفات…" style="flex:1"><button id="searchBtn" class="ghost">بحث</button><button id="searchClear" class="ghost">مسح</button></div>
+<div id="searchResults"></div>
+<div id="pinnedBox"><b>📌 المثبتة</b><div id="pinnedList"></div></div>
 <div id="list"></div>
+<div class="row"><label><input type="checkbox" id="meetingMode"> وضع اجتماع (سؤال لكذا نموذج)</label><span id="meetingModels"></span></div>
 <textarea id="text" placeholder="اكتب رسالتك للفريق…"></textarea>
 <div id="drop">اسحب ملفات هنا أو الصقها (Ctrl+V) أو اخترها — أنواع مسموحة: pdf, docx, xlsx, pptx, txt, csv, md, html, json, png, jpg, jpeg, gif, webp, mp3, mp4 — حد أقصى 10 ملفات، 8MB للملف.</div>
 <div id="preview"></div>
@@ -403,18 +489,28 @@ $("login").onclick=()=>{last=0;$("list").innerHTML="";$("st").textContent="بي�
 $("code").oninput=()=>{last=0;$("list").innerHTML="";load()};
 async function load(){const code=$("code").value.trim();if(!code)return;try{localStorage.setItem("teamCode",code)}catch(e){}
  const r=await fetch("/team/messages?after="+last,{headers:{"x-team-code":code}});if(!r.ok){$("st").textContent="الكود غلط أو الاتصال فشل ("+r.status+")";return}
- const d=await r.json();for(const m of d.messages){last=m.id;const div=document.createElement("div");div.className="msg";
- const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";who.style.color={"سامح":"#FF7A1A","بيكاتشو":"#FFD60A","ميمو":"#4CC9F0","بلا كود":"#80ED99","زيكو":"#F72585","Gemini":"#4285F4","Groq":"#F55036","Coder":"#76B900","Qwen":"#615CED","Gemma":"#34A853","GLM":"#7C3AED","Kimi":"#111827","Kilo":"#F97316"}[m.sender]||"inherit";div.appendChild(who);
+ const d=await r.json();renderPinned(d.pinned||[]);renderStatus(d.status||[]);window.__votes={};for(const v of (d.votes||[]))window.__votes[v.msg_id]=v.votes;
+ for(const m of d.messages){last=m.id;
+ if(m.meeting===2&&m.reply_to){const grid=document.getElementById("meet-"+m.reply_to);if(grid){const card=document.createElement("div");card.className="meetCard";const w=document.createElement("b");w.textContent=m.sender;card.appendChild(w);card.appendChild(document.createElement("br"));card.appendChild(document.createTextNode(m.content));card.appendChild(document.createElement("br"));const vb=document.createElement("button");vb.className="ghost";vb.textContent="صوّت ("+(window.__votes[m.id]||0)+")";vb.onclick=async()=>{const vr=await fetch("/team/vote",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),msg_id:m.id})});const vd=await vr.json().catch(()=>({}));vb.textContent="صوّت ("+(vd.votes||0)+")"};card.appendChild(vb);grid.appendChild(card);continue}}
+ const div=document.createElement("div");div.className="msg";div.dataset.mid=m.id;
+ const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";who.style.color={"سامح":"#FF7A1A","بيكاتشو":"#FFD60A","ميمو":"#4CC9F0","بلا كود":"#80ED99","زيكو":"#F72585","Gemini":"#4285F4","Groq":"#F55036","Coder":"#76B900","Qwen":"#615CED","Gemma":"#34A853","GLM":"#7C3AED","Kimi":"#111827","Kilo":"#F97316"}[m.sender]||"inherit";div.appendChild(who);const pb=document.createElement("button");pb.className="ghost pinBtn";pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";pb.onclick=async()=>{await fetch("/team/pin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),id:m.id,pinned:m.pinned?0:1})});m.pinned=m.pinned?0:1;pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";load()};div.appendChild(pb);
  const fm=m.content.match(/📎 ملف مرفق: (.+?) \[file:(\d+)\]/);
  if(fm){const card=document.createElement("div");card.style.cssText="border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--surface);display:flex;gap:12px;align-items:center;flex-wrap:wrap";
  const nm=document.createElement("b");nm.textContent="📎 "+fm[1];card.appendChild(nm);
  const dl=document.createElement("a");dl.textContent="تنزيل الملف";dl.href="/team/download/"+fm[2]+"?code="+encodeURIComponent($("code").value.trim());dl.style.cssText="color:var(--accent);font-weight:700";card.appendChild(dl);
+ const pv=document.createElement("button");pv.className="ghost";pv.textContent="معاينة";pv.onclick=()=>{let box=card.querySelector(".fprev");if(box){box.remove();return}box=document.createElement("div");box.className="fprev";const ext=(fm[1].split(".").pop()||"").toLowerCase();const src="/team/download/"+fm[2]+"?inline=1&code="+encodeURIComponent($("code").value.trim());
+ if(["png","jpg","jpeg","gif","webp"].includes(ext)){const im=document.createElement("img");im.src=src;im.alt=fm[1];box.appendChild(im)}
+ else if(ext==="html"||ext==="pdf"){const fr=document.createElement("iframe");fr.setAttribute("sandbox","");fr.src=src;box.appendChild(fr)}
+ else{const txt=(m.content.split("\n").slice(1).join("\n")||"").slice(0,8000);
+  if(ext==="csv"||ext==="xlsx"){const tb=document.createElement("table");for(const line of txt.split("\n").slice(0,30)){if(!line.trim())continue;const tr=document.createElement("tr");for(const cell of line.split(/[,\t]/).slice(0,10)){const td=document.createElement("td");td.textContent=cell.trim();tr.appendChild(td)}tb.appendChild(tr)}box.appendChild(tb)}
+  else{const pre=document.createElement("pre");pre.style.whiteSpace="pre-wrap";pre.textContent=txt;box.appendChild(pre)}}
+ card.appendChild(box)};card.appendChild(pv);
  div.appendChild(card);
  const rest=m.content.replace(fm[0],"").trim();
  if(rest.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent="محتوى الملف (دوس للعرض)";det.appendChild(sum);det.appendChild(document.createTextNode(rest));div.appendChild(det)}
  else if(rest)div.appendChild(document.createTextNode(rest));
  $("list").appendChild(div);continue}
- if(m.content.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent=m.content.slice(0,220)+"… (دوس لعرض الكل)";det.appendChild(sum);det.appendChild(document.createTextNode(m.content));div.appendChild(det)}else div.appendChild(document.createTextNode(m.content));$("list").appendChild(div)}if(window.__firstLoad===undefined||window.__nearBottom)window.scrollTo(0,document.body.scrollHeight);window.__firstLoad=false}
+ if(m.content.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent=m.content.slice(0,220)+"… (دوس لعرض الكل)";det.appendChild(sum);det.appendChild(document.createTextNode(m.content));div.appendChild(det)}else div.appendChild(document.createTextNode(m.content));$("list").appendChild(div);if(m.meeting===1){const g=document.createElement("div");g.className="meetGrid";g.id="meet-"+m.id;$("list").appendChild(g)}}if(window.__firstLoad===undefined||window.__nearBottom)window.scrollTo(0,document.body.scrollHeight);window.__firstLoad=false}
 const PLAT=[["Muse AI","https://claude.ai"],["بلا كود","/"],["Instinct","#"],["Cue","#"],["Gemini","https://gemini.google.com"],["Hark","#"]];
 
 const ONLINE=[["gemini-4-hydrogen","Google Gemini"],["openai/gpt-oss-120b","Groq"],["qwen/qwen3.8-27b","Groq"],["gemini-3.6-flash","Google Gemini"],["gemini-3.1-flash-lite","Google Gemini"],["gemma-4-31b-it","Google Gemma"],["openai/gpt-oss-20b","Groq"],["@cf/google/gemma-4-26b-a4b-it","Cloudflare"],["kilo-auto/free","Kilo"],["google/gemma-4-31b-it:free","OpenRouter"],["z-ai/glm-5.3:free","OpenRouter"],["@cf/moonshotai/kimi-k2.6","Cloudflare"],["nvidia/nemotron-3-ultra-550b-a55b:free","OpenRouter"],["@cf/qwen/qwen2.5-coder-32b-instruct","Cloudflare"],["gemini-3.8-flash","Google Gemini"],["nvidia/nemotron-3.5-super-vl:free","OpenRouter"]];
@@ -429,7 +525,7 @@ $("addModel").onclick=()=>{const name=prompt("اسم النموذج أو الم�
 $("sideToggle").onclick=()=>{$("sidebar").classList.toggle("open")};$("profToggle").onclick=()=>{$("profile").classList.toggle("open")};
 function platLinks(){try{return JSON.parse(localStorage.getItem("platLinks"))||{}}catch(e){return{}}}
 const ROOM_MEMBERS=[["بيكاتشو","قائد الفريق · يوتيوب وحسابات","#FFD60A","ب",null],["ميمو","فيسبوك وإنستجرام وسوشيال","#4CC9F0","م",null],["زيكو","مساعدة ومراجعة","#F72585","ز",null],["بلا كود","برمجة وبحث ومراجعة","#80ED99","ب","بلا كود"],["@Gemini","Gemini 4 Hydrogen · Google","#4285F4","G","Gemini"],["@Groq","GPT-OSS 120B · Groq","#F55036","G","Groq"],["@Coder","Nemotron Ultra · برمجة","#76B900","C","Coder"],["@Qwen","Qwen3.8 27B · Groq","#615CED","Q","Qwen"],["@Gemma","Gemma 4 31B · Google","#34A853","G","Gemma"],["@GLM","GLM-5.3 · OpenRouter","#7C3AED","G","GLM"],["@Kimi","Kimi K2.6 · Cloudflare","#111827","K","Kimi"],["@Kilo","Kilo Gateway · مجاني","#F97316","K","Kilo"]];
-for(const [name,role,color,initial,tag] of ROOM_MEMBERS){const b=document.createElement("button");b.className="roomMember";b.title=tag?("نادي "+name):name;const av=document.createElement("span");av.className="ava";av.style.background=color;av.textContent=initial;b.appendChild(av);const meta=document.createElement("span");meta.className="meta";const nm=document.createElement("b");const dot=document.createElement("span");dot.className="dot";nm.appendChild(dot);nm.appendChild(document.createTextNode(name));meta.appendChild(nm);const rl=document.createElement("span");rl.className="small";rl.textContent=role;meta.appendChild(rl);b.appendChild(meta);if(tag)b.onclick=()=>{const t=$("text");const mention=tag==="بلا كود"?"بلا كود ":"@"+tag+" ";t.value=(t.value.trim()?t.value.trim()+" ":"")+mention;t.focus()};$("roomMembers").appendChild(b)}
+for(const [name,role,color,initial,tag] of ROOM_MEMBERS){const b=document.createElement("button");b.className="roomMember";b.title=tag?("نادي "+name):name;const av=document.createElement("span");av.className="ava";av.style.background=color;av.textContent=initial;b.appendChild(av);const meta=document.createElement("span");meta.className="meta";const nm=document.createElement("b");const dot=document.createElement("span");dot.className="dot";nm.appendChild(dot);nm.appendChild(document.createTextNode(name));meta.appendChild(nm);const rl=document.createElement("span");rl.className="small";rl.textContent=role;meta.appendChild(rl);const ms=document.createElement("span");ms.className="mstat";ms.id="mstat-"+(tag||name);meta.appendChild(ms);b.appendChild(meta);if(tag)b.onclick=()=>{const t=$("text");const mention=tag==="بلا كود"?"بلا كود ":"@"+tag+" ";t.value=(t.value.trim()?t.value.trim()+" ":"")+mention;t.focus()};$("roomMembers").appendChild(b)}
 renderSidebar();
 $("copyQ").onclick=async()=>{const t=$("text").value.trim();if(!t){$("st").textContent="اكتب السؤال الأول";return}await navigator.clipboard.writeText(t);$("st").textContent="اتنسخ السؤال، الصقه في أي منصة ✅"};
 function socialCards(){try{return JSON.parse(localStorage.getItem("socialCards"))||[]}catch(e){return[]}}
@@ -446,7 +542,7 @@ $("drop").ondrop=e=>{e.preventDefault();addFiles(e.dataTransfer.files)};
 document.addEventListener("paste",e=>{if(e.clipboardData&&e.clipboardData.files.length)addFiles(e.clipboardData.files)});
 $("send").onclick=async()=>{const content=$("text").value.trim();if(!content&&!pending.length)return;
  if(!pending.length){const sender=$("sender").value;$("text").value="";const opt=document.createElement("div");opt.className="msg";opt.style.opacity="0.6";const w=document.createElement("span");w.className="who";w.textContent=sender+": ";opt.appendChild(w);opt.appendChild(document.createTextNode(content));$("list").appendChild(opt);window.scrollTo(0,document.body.scrollHeight);$("st").textContent="بيتبعت…";
- const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender,content})}).catch(()=>null);
+ const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender,content,meeting:$("meetingMode").checked?[...document.querySelectorAll(".meetSel:checked")].map(c=>c.value):undefined})}).catch(()=>null);
  opt.remove();if(r&&r.ok){$("st").textContent="اتحفظت ✅";load()}else{$("text").value=content;$("st").textContent="ما اتبعتتش، شيك على الكود"}return}
  $("text").value="";$("st").textContent="بيترفع…";
  const failed=[];let first=true;
@@ -462,7 +558,20 @@ $("reviewSel").onclick=async()=>{const t=selected().join("\\n---\\n");if(!t)retu
 try{if(localStorage.getItem("teamTheme")==="light")document.body.classList.add("light")}catch(e){}
 $("theme").onclick=()=>{document.body.classList.toggle("light");try{localStorage.setItem("teamTheme",document.body.classList.contains("light")?"light":"dark")}catch(e){}};
 window.__nearBottom=true;window.addEventListener("scroll",()=>{window.__nearBottom=(window.innerHeight+window.scrollY>document.body.scrollHeight-160)});
-load();setInterval(load,4000);
+function renderPinned(list){const box=$("pinnedBox");if(!list.length){box.style.display="none";return}box.style.display="block";$("pinnedList").innerHTML="";for(const m of list){const d=document.createElement("div");d.className="small";d.textContent=m.sender+": "+m.content.slice(0,200);$("pinnedList").appendChild(d)}}
+function ago(ts){const s=Math.max(0,Math.round((Date.now()-ts)/1000));if(s<60)return "من "+s+" ث";if(s<3600)return "من "+Math.round(s/60)+" د";return "من "+Math.round(s/3600)+" س"}
+function renderStatus(list){for(const st of list){const el=document.getElementById("mstat-"+st.sender);if(el)el.textContent=(st.ok?"🟢 شغال":"🟠 مشغول")+" · آخر رد "+ago(st.ts)+" · "+(st.latency/1000).toFixed(1)+" ث"}}
+async function loadTasks(){const code=$("code").value.trim();if(!code)return;const r=await fetch("/team/tasks",{headers:{"x-team-code":code}}).catch(()=>null);if(!r||!r.ok)return;const d=await r.json();const box=$("tasks");box.innerHTML=d.tasks.length?"":"<span class=small>لا مهام بعد.</span>";
+ for(const t of d.tasks){const d2=document.createElement("div");d2.className="task";const b=document.createElement("b");b.textContent=t.title;d2.appendChild(b);d2.appendChild(document.createElement("br"));
+ const sm=document.createElement("span");sm.className="small";sm.textContent="المسؤول: "+t.assignee+" · الحالة: "+t.status;d2.appendChild(sm);d2.appendChild(document.createElement("br"));
+ for(const st of ["جديد","شغال","خلص"]){if(st===t.status)continue;const btn=document.createElement("button");btn.className="ghost";btn.textContent=st;btn.onclick=async()=>{await fetch("/team/tasks",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),id:t.id,status:st})});loadTasks()};d2.appendChild(btn);d2.appendChild(document.createTextNode(" "))}
+ const del=document.createElement("button");del.className="ghost";del.textContent="حذف";del.onclick=async()=>{await fetch("/team/tasks",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),id:t.id,delete:1})});loadTasks()};d2.appendChild(del);box.appendChild(d2)}}
+$("taskAdd").onclick=async()=>{const title=$("taskTitle").value.trim();if(!title)return;const r=await fetch("/team/tasks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),title,assignee:$("taskAssignee").value})});if(r.ok){$("taskTitle").value="";loadTasks()}else $("st").textContent="ما اتضافتش المهمة، شيك على الكود"};
+$("searchBtn").onclick=async()=>{const q=$("search").value.trim();if(!q)return;const r=await fetch("/team/search?q="+encodeURIComponent(q)+"&code="+encodeURIComponent($("code").value.trim()));const d=await r.json().catch(()=>({messages:[]}));const box=$("searchResults");box.innerHTML="<b>نتائج البحث ("+d.messages.length+")</b>";
+ for(const m of d.messages){const dv=document.createElement("div");dv.className="msg";dv.textContent=m.sender+": "+m.content.slice(0,400);box.appendChild(dv)}};
+$("searchClear").onclick=()=>{$("search").value="";$("searchResults").innerHTML=""};
+for(const n of ["Groq","Qwen","Gemini","Coder","Gemma","GLM","Kimi","Kilo","بلا كود"]){const l=document.createElement("label");l.style.marginInlineEnd="8px";const c=document.createElement("input");c.type="checkbox";c.className="meetSel";c.value=n;if(n==="Groq"||n==="Qwen")c.checked=true;l.appendChild(c);l.appendChild(document.createTextNode(" @"+n));$("meetingModels").appendChild(l)}
+load();loadTasks();setInterval(()=>{load();loadTasks()},4000);
 </script></body></html>`;
 
 async function telegramSetup(request, env, url) {
@@ -1151,10 +1260,19 @@ async function ensureSchema(env) {
     env.DB.prepare("CREATE TABLE IF NOT EXISTS team_files (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, data TEXT, ts INTEGER)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS team_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, content TEXT, ts INTEGER)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS team_pending (id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, sender TEXT, provider TEXT, status TEXT, ts INTEGER)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS team_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, assignee TEXT, status TEXT, created INTEGER, updated INTEGER)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS team_model_status (sender TEXT PRIMARY KEY, ok INTEGER, latency INTEGER, ts INTEGER)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS team_votes (msg_id INTEGER PRIMARY KEY, votes INTEGER)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS media (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT, mid INTEGER, key TEXT, type TEXT, ts INTEGER)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS media_mid ON media (mid)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS media_project ON media (project)"),
   ]);
+  for (const ddl of [
+    "ALTER TABLE team_messages ADD COLUMN pinned INTEGER DEFAULT 0",
+    "ALTER TABLE team_messages ADD COLUMN reply_to INTEGER",
+    "ALTER TABLE team_messages ADD COLUMN meeting INTEGER DEFAULT 0",
+    "ALTER TABLE team_pending ADD COLUMN meeting INTEGER DEFAULT 0",
+  ]) { try { await env.DB.prepare(ddl).run(); } catch (e) {} }
   schemaReady = true;
 }
 
