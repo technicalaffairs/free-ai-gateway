@@ -649,8 +649,9 @@ main{display:flex;flex-direction:column;height:calc(100dvh - 32px);min-height:0}
 <h2 style="text-align:right">أدوار الفريق</h2>
 <div class="small" style="text-align:right">بيكاتشو القائد (يوتيوب وحسابات) · ميمو (فيسبوك/إنستجرام) · بلا كود (برمجة/بحث) · زيكو (مساعدة/مراجعة)</div>
 </aside>
-<main><header id="roomHeader"><h1>غرفة قيادة سامح</h1><div class="sub">بيكاتشو القائد (يوتيوب وحسابات) · ميمو (فيسبوك/إنستجرام) · بلا كود (برمجة/بحث) · زيكو (مساعدة/مراجعة)</div>
+<main><header id="roomHeader"><div id="loginBlock"><h1>غرفة قيادة سامح</h1><div class="sub">بيكاتشو القائد (يوتيوب وحسابات) · ميمو (فيسبوك/إنستجرام) · بلا كود (برمجة/بحث) · زيكو (مساعدة/مراجعة)</div>
 <div class="row"><input id="code" placeholder="كود الفريق" size="18"><button id="login">دخول وتحميل الشات</button><select id="sender"><option>سامح</option><option>بيكاتشو</option><option>ميمو</option><option>بلا كود</option><option>زيكو</option></select></div>
+</div><div id="miniHeader" class="row" style="display:none;justify-content:space-between"><b>غرفة قيادة سامح <span class="small" id="whoAm"></span></b><button id="logout" class="ghost" style="padding:4px 10px;min-height:0;font-size:12px">تغيير الكود / خروج</button></div>
 <div class="row"><input id="search" placeholder="ابحث في الشات والملفات…" style="flex:1"><button id="searchBtn" class="ghost">بحث</button><button id="searchClear" class="ghost">مسح</button></div>
 </header><div id="searchResults"></div>
 <div id="pinnedBox"><b>📌 المثبتة</b><div id="pinnedList"></div></div>
@@ -663,11 +664,15 @@ main{display:flex;flex-direction:column;height:calc(100dvh - 32px);min-height:0}
 <script>
 window.addEventListener("error",e=>{try{let b=document.getElementById("errBanner");if(!b){b=document.createElement("div");b.id="errBanner";b.style.cssText="position:fixed;top:0;left:0;right:0;z-index:999;background:#B91C1C;color:#fff;padding:10px;text-align:center;font-weight:700";document.body.appendChild(b)}b.textContent="حصل خطأ في جزء من الغرفة: "+(e.message||"غير معروف")+" — اعمل تحديث قوي Ctrl+F5، ولو استمر بلغ بيكاتشو"}catch(_){}});
 let last=0;let curThread=1;try{curThread=Number(localStorage.getItem("teamThread"))||1}catch(e){}const $=id=>document.getElementById(id);
-try{$("code").value=localStorage.getItem("teamCode")||""}catch(e){}
+try{$("code").value=localStorage.getItem("teamCode")||"";const sv=localStorage.getItem("teamSender");if(sv)$("sender").value=sv}catch(e){}
+function setLoggedIn(on){$("loginBlock").style.display=on?"none":"";$("miniHeader").style.display=on?"flex":"none";if(on)$("whoAm").textContent="— "+$("sender").value;try{localStorage.setItem("teamLoggedIn",on?"1":"0");localStorage.setItem("teamSender",$("sender").value)}catch(e){}}
+try{if(localStorage.getItem("teamLoggedIn")==="1"&&$("code").value.trim()){window.__loggedIn=true;setLoggedIn(true)}}catch(e){}
+$("logout").onclick=()=>{window.__loggedIn=false;setLoggedIn(false);$("code").focus()};
+$("sender").onchange=()=>{try{localStorage.setItem("teamSender",$("sender").value)}catch(e){}if(window.__loggedIn)$("whoAm").textContent="— "+$("sender").value};
 $("login").onclick=()=>{last=0;$("list").innerHTML="";$("st").textContent="بيحمل…";loadThreads();load()};
 $("code").oninput=()=>{last=0;$("list").innerHTML="";load()};
 async function load(){const code=$("code").value.trim();if(!code)return;try{localStorage.setItem("teamCode",code)}catch(e){}
- const r=await fetch("/team/messages?after="+last+"&thread="+curThread,{headers:{"x-team-code":code}});if(!r.ok){$("st").textContent="الكود غلط أو الاتصال فشل ("+r.status+")";return}
+ const r=await fetch("/team/messages?after="+last+"&thread="+curThread,{headers:{"x-team-code":code}});if(!r.ok){window.__loggedIn=false;setLoggedIn(false);$("st").textContent="الكود غلط أو الاتصال فشل ("+r.status+")";return}if(!window.__loggedIn){window.__loggedIn=true;setLoggedIn(true)}
  const d=await r.json();try{renderPinned(d.pinned||[])}catch(e){console.error(e)}try{renderStatus(d.status||[])}catch(e){console.error(e)}window.__votes={};for(const v of (d.votes||[]))window.__votes[v.msg_id]=v.votes;
  for(const m of d.messages){last=m.id;
  if((m.meeting===2||m.meeting===4)&&m.reply_to){const grid=document.getElementById("meet-"+m.reply_to);if(grid){const card=document.createElement("div");card.className="meetCard";const w=document.createElement("div");w.className="small";w.textContent=(m.meeting===4?"جزء ":"رد ")+m.sender;card.appendChild(w);const body=document.createElement("div");body.style.whiteSpace="pre-wrap";body.textContent=m.content;card.appendChild(body);if(m.meeting===2){const vb=document.createElement("button");vb.className="ghost";vb.textContent="صوّت ("+(window.__votes[m.id]||0)+")";vb.onclick=async()=>{const vr=await fetch("/team/vote",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),msg_id:m.id})});const vd=await vr.json().catch(()=>({}));vb.textContent="صوّت ("+(vd.votes||0)+")"};card.appendChild(vb)}grid.appendChild(card);continue}}
