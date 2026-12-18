@@ -287,6 +287,11 @@ button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--
 .sitem a{color:var(--accent);font-weight:700;text-decoration:none;font-size:13px}
 .sitem button{padding:2px 8px;min-height:0;font-size:12px;margin-top:4px}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#1FB866;margin-inline-end:6px}
+.roomMember{display:flex;align-items:center;gap:10px;width:100%;text-align:right;border:1px solid var(--border);border-radius:12px;padding:8px 10px;margin:6px 0;background:var(--surface2);color:var(--text);font-weight:400}
+.roomMember .ava{flex:0 0 36px;width:36px;height:36px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:800;color:#10182E}
+.roomMember .meta{flex:1;min-width:0}
+.roomMember b{display:block;font-size:13px}
+.roomMember .small{display:block}
 #profile{position:fixed;left:0;top:0;bottom:0;width:240px;background:var(--surface);border-right:1px solid var(--border);padding:28px 18px;overflow:auto;z-index:20;text-align:center}
 #profile .avatar{width:96px;height:96px;border-radius:50%;margin:0 auto 10px;background:var(--surface2);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:34px;color:var(--accent);font-weight:800}
 #profile .member{text-align:right;border:1px solid var(--border);border-radius:12px;padding:8px 10px;margin:6px 0;background:var(--surface2);font-size:13px}
@@ -300,11 +305,12 @@ button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--
 <body><button id="sideToggle" class="ghost">الإعدادات</button><button id="profToggle" class="ghost">الفريق</button>
 <nav id="rail" aria-label="شريط الإعدادات"><span class="on" title="الشات">◐</span><span title="النماذج">◎</span><span title="المنصات">▦</span><span title="السوشيال">✓</span><span title="الإعدادات">⚙</span></nav>
 <aside id="sidebar">
+<h2>نماذج موجودة في الغرفة</h2><div class="small">دول الأعضاء المشاركين في الشات فعلًا — دوس على النموذج تناديه بـ @Tag</div><div id="roomMembers"></div>
 <h2>نماذج أونلاين</h2><div class="small">نماذج بلا كود اللي بترد فعلًا في الغرفة</div><div id="sideOnline"></div>
 <h2>منصات خارجية</h2><div id="sideExternal"></div>
 <h2>محتاج تضيفها</h2><div id="sideNeeded"></div>
 <div class="row"><button id="addModel" class="ghost">إضافة نموذج</button></div>
-<h2>أعضاء النماذج — دوس تناديه</h2><div class="bar" id="modelMembers"></div><div class="small">النماذج دي مشاركة في الشات: ناديها بـ @Gemini أو @Groq أو @Coder أو @Qwen وهترد باسمها وتقرأ الملفات.</div><h2>المنصات</h2><div class="bar" id="platforms"></div>
+<h2>المنصات</h2><div class="bar" id="platforms"></div>
 <div class="row"><button id="copyQ" class="ghost">انسخ السؤال للكل</button></div>
 <div class="small">المنصات الخارجية لا ترد تلقائيًا داخل الغرفة (لا يوجد API مجاني)؛ الرد التلقائي من الفريق وبلا كود فقط. دوس «تعديل» لضبط رابط حسابك مرة واحدة.</div>
 <h2>حالة السوشيال والجروبات</h2><div class="bar" id="social"></div>
@@ -361,7 +367,8 @@ $("addModel").onclick=()=>{const name=prompt("اسم النموذج أو الم�
 $("sideToggle").onclick=()=>{$("sidebar").classList.toggle("open")};$("profToggle").onclick=()=>{$("profile").classList.toggle("open")};
 function platLinks(){try{return JSON.parse(localStorage.getItem("platLinks"))||{}}catch(e){return{}}}
 function renderPlat(){const saved=platLinks();$("platforms").innerHTML="";for(const [name,def] of PLAT){const url=saved[name]||def;const d=document.createElement("div");d.className="pcard";const b=document.createElement("b");b.textContent=name;d.appendChild(b);const a=document.createElement("a");a.textContent="افتح في تبويب جديد";a.href=url;a.target="_blank";a.rel="noopener";d.appendChild(a);const e=document.createElement("button");e.className="ghost";e.textContent="تعديل الرابط";e.onclick=()=>{const v=prompt("رابط "+name,url==="#"?"":url);if(v!==null){const m=platLinks();m[name]=v.trim()||"#";try{localStorage.setItem("platLinks",JSON.stringify(m))}catch(x){}renderPlat()}};d.appendChild(document.createTextNode(" "));d.appendChild(e);$("platforms").appendChild(d)}if(typeof renderSidebar==="function")renderSidebar()}
-for(const tag of ["Gemini","Groq","Coder","Qwen"]){const b=document.createElement("button");b.className="ghost";b.textContent="@"+tag;b.onclick=()=>{const t=$("text");t.value=(t.value.trim()?t.value.trim()+" ":"")+"@"+tag+" ";t.focus()};$("modelMembers").appendChild(b)}
+const ROOM_MEMBERS=[["بيكاتشو","قائد الفريق · يوتيوب وحسابات","#FFD60A","ب",null],["ميمو","فيسبوك وإنستجرام وسوشيال","#4CC9F0","م",null],["زيكو","مساعدة ومراجعة","#F72585","ز",null],["بلا كود","برمجة وبحث ومراجعة","#80ED99","ب","بلا كود"],["@Gemini","Gemini 4 Hydrogen · Google","#4285F4","G","Gemini"],["@Groq","GPT-OSS 120B · Groq","#F55036","G","Groq"],["@Coder","Nemotron Ultra · برمجة","#76B900","C","Coder"],["@Qwen","Qwen3.8 27B · Groq","#615CED","Q","Qwen"]];
+for(const [name,role,color,initial,tag] of ROOM_MEMBERS){const b=document.createElement("button");b.className="roomMember";b.title=tag?("نادي "+name):name;const av=document.createElement("span");av.className="ava";av.style.background=color;av.textContent=initial;b.appendChild(av);const meta=document.createElement("span");meta.className="meta";const nm=document.createElement("b");const dot=document.createElement("span");dot.className="dot";nm.appendChild(dot);nm.appendChild(document.createTextNode(name));meta.appendChild(nm);const rl=document.createElement("span");rl.className="small";rl.textContent=role;meta.appendChild(rl);b.appendChild(meta);if(tag)b.onclick=()=>{const t=$("text");const mention=tag==="بلا كود"?"بلا كود ":"@"+tag+" ";t.value=(t.value.trim()?t.value.trim()+" ":"")+mention;t.focus()};$("roomMembers").appendChild(b)}
 renderPlat();renderSidebar();
 $("copyQ").onclick=async()=>{const t=$("text").value.trim();if(!t){$("st").textContent="اكتب السؤال الأول";return}await navigator.clipboard.writeText(t);$("st").textContent="اتنسخ السؤال، الصقه في أي منصة ✅"};
 function socialCards(){try{return JSON.parse(localStorage.getItem("socialCards"))||[]}catch(e){return[]}}
