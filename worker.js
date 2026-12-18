@@ -676,12 +676,12 @@ main{display:flex;flex-direction:column;height:calc(100dvh - 32px);min-height:0}
 </header><div id="searchResults"></div>
 <div id="pinnedBox"><b>📌 المثبتة</b><div id="pinnedList"></div></div>
 <div id="list"></div>
-<div id="composer"><div class="row"><button id="meetingToggle" class="ghost" type="button">اجتماع ▸</button><button id="splitToggle" class="ghost" type="button">🧩 مهمة مقسمة ▸</button></div><div class="row" id="meetingRow" style="display:none"><label><input type="checkbox" id="meetingMode"> وضع اجتماع (سؤال لكذا نموذج)</label><span id="meetingModels"></span></div><div class="row" id="splitRow" style="display:none"><label><input type="checkbox" id="splitMode"> 🧩 وضع مهمة مقسمة (كل واحد جزء وبعدها نجمعها)</label><span id="splitModels"></span></div>
+<div id="composer"><div class="row" id="meetingRow" style="display:none"><label><input type="checkbox" id="meetingMode"> وضع اجتماع (سؤال لكذا نموذج)</label><span id="meetingModels"></span></div><div class="row" id="splitRow" style="display:none"><label><input type="checkbox" id="splitMode"> 🧩 وضع مهمة مقسمة (كل واحد جزء وبعدها نجمعها)</label><span id="splitModels"></span></div>
 <div id="replyBar"><span class="qtext" id="replyBarText"></span><button id="replyCancel" class="ghost" style="padding:2px 10px;min-height:0;font-size:12px">إلغاء الرد ✕</button></div>
 <textarea id="text" placeholder="اكتب رسالتك للفريق…"></textarea>
 <div id="drop">اسحب ملفات هنا أو الصقها (Ctrl+V) أو اخترها — أنواع مسموحة: pdf, docx, xlsx, pptx, txt, csv, md, html, json, png, jpg, jpeg, gif, webp, mp3, mp4 — حد أقصى 10 ملفات، 8MB للملف.</div>
 <div id="preview"></div>
-<div class="row"><button id="send">ابعت</button><label>📎 ارفق ملفات <input id="files" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.md,.html,.json,.png,.jpg,.jpeg,.gif,.webp,.mp3,.mp4"></label><button id="copySel" class="ghost">انسخ المحدد</button><button id="reviewSel" class="ghost">راجع المحدد يا بلا كود</button><span id="st"></span></div></div></main>
+<div class="row"><button id="send">ابعت</button><label>📎 ارفق ملفات <input id="files" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.md,.html,.json,.png,.jpg,.jpeg,.gif,.webp,.mp3,.mp4"></label><button id="meetingToggle" class="ghost" type="button">اجتماع ▸</button><button id="splitToggle" class="ghost" type="button">🧩 مهمة مقسمة ▸</button><span id="st"></span></div></div></main>
 <script>
 window.addEventListener("error",e=>{try{let b=document.getElementById("errBanner");if(!b){b=document.createElement("div");b.id="errBanner";b.style.cssText="position:fixed;top:0;left:0;right:0;z-index:999;background:#B91C1C;color:#fff;padding:10px;text-align:center;font-weight:700";document.body.appendChild(b)}b.textContent="حصل خطأ في جزء من الغرفة: "+(e.message||"غير معروف")+" — اعمل تحديث قوي Ctrl+F5، ولو استمر بلغ بيكاتشو"}catch(_){}});
 let last=0;let curThread=1;try{curThread=Number(localStorage.getItem("teamThread"))||1}catch(e){}const $=id=>document.getElementById(id);
@@ -767,10 +767,6 @@ async function sendNow(){const content=$("text").value.trim();if(!content&&!pend
  if(r.ok){$("st").textContent="اترفع "+f.name+" ✅"}else{failed.push(f);$("st").textContent="فشل رفع "+f.name+" — الباقي بيكمل"}}catch(e){failed.push(f);$("st").textContent="فشل رفع "+f.name+" — الباقي بيكمل"}first=false}
  pending=failed;renderPreview();if(failed.length){if(!$("text").value)$("text").value=content}else clearReply();load()};
 function selected(){return[...document.querySelectorAll(".sel:checked")].map(c=>c.dataset.text)}
-$("copySel").onclick=async()=>{const t=selected().join("\\n---\\n");if(t){await navigator.clipboard.writeText(t);$("st").textContent="اتنسخ المحدد ✅"}};
-$("reviewSel").onclick=async()=>{const t=selected().join("\\n---\\n");if(!t)return;
- const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender:$("sender").value,thread_id:curThread,content:"بلا كود راجع الرسايل المحددة دي:\\n"+t.slice(0,15000)})});
- $("st").textContent=r.ok?"اتبعتت للمراجعة ✅":"فشل الإرسال";load()};
 try{if(localStorage.getItem("teamTheme")==="light")document.body.classList.add("light")}catch(e){}
 $("theme").onclick=()=>{document.body.classList.toggle("light");try{localStorage.setItem("teamTheme",document.body.classList.contains("light")?"light":"dark")}catch(e){}};
 window.__nearBottom=true;$("list").addEventListener("scroll",()=>{const l=$("list");window.__nearBottom=(l.scrollTop+l.clientHeight>l.scrollHeight-160)});
