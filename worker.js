@@ -238,12 +238,27 @@ button{background:var(--accent);color:var(--on-accent);font-weight:700;border:0;
 button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--border)}
 .row{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap;align-items:center}
 #st{color:var(--muted);font-size:13px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.pcard,.scard{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:10px 12px}
+.pcard b{display:block}
+.pcard a{color:var(--accent);font-weight:700;text-decoration:none}
+.small{font-size:12px;color:var(--muted)}
+#preview{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.chip{background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:6px 10px}
+.chip button{padding:2px 8px;min-height:0;margin-inline-start:6px}
+#drop{border:1px dashed var(--border);border-radius:12px;padding:10px;color:var(--muted);font-size:13px}
 </style></head>
-<body><h1>غرفة الفريق</h1><div class="sub">بيكاتشو القائد · ميمو · بلا كود · زيكو</div>
+<body><h1>غرفة قيادة سامح</h1><div class="sub">بيكاتشو القائد (يوتيوب وحسابات) · ميمو (فيسبوك/إنستجرام) · بلا كود (برمجة/بحث) · زيكو (مساعدة/مراجعة)</div>
+<div class="bar" id="platforms"></div>
+<div class="row"><button id="copyQ" class="ghost">انسخ السؤال للكل</button><span class="small">المنصات الخارجية لا ترد تلقائيًا داخل الغرفة (لا يوجد API مجاني)؛ الرد التلقائي من الفريق وبلا كود فقط. دوس «تعديل» لضبط رابط حسابك مرة واحدة.</span></div>
+<h2 style="font-size:16px">حالة السوشيال والجروبات</h2><div class="bar" id="social"></div>
+<div class="row"><button id="addSocial" class="ghost">أضف بطاقة حالة</button><span class="small">تحديث يدوي: الاسم، الرابط، الحالة، التاريخ، الخطوة الجاية.</span></div>
 <div class="row"><input id="code" placeholder="كود الفريق" size="18"><button id="login">دخول وتحميل الشات</button><button id="theme" class="ghost">نهاري / ليلي</button><select id="sender"><option>سامح</option><option>بيكاتشو</option><option>ميمو</option><option>بلا كود</option><option>زيكو</option></select></div>
 <div id="list"></div>
 <textarea id="text" placeholder="اكتب رسالتك للفريق…"></textarea>
-<div class="row"><button id="send">ابعت</button><label>📎 ارفق ملفات <input id="files" type="file" multiple></label><button id="copySel" class="ghost">انسخ المحدد</button><button id="reviewSel" class="ghost">راجع المحدد يا بلا كود</button><span id="st"></span></div>
+<div id="drop">اسحب ملفات هنا أو الصقها (Ctrl+V) أو اخترها — أنواع مسموحة: pdf, docx, xlsx, pptx, txt, csv, md, html, json, png, jpg, jpeg, gif, webp, mp3, mp4 — حد أقصى 10 ملفات، 8MB للملف.</div>
+<div id="preview"></div>
+<div class="row"><button id="send">ابعت</button><label>📎 ارفق ملفات <input id="files" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.md,.html,.json,.png,.jpg,.jpeg,.gif,.webp,.mp3,.mp4"></label><button id="copySel" class="ghost">انسخ المحدد</button><button id="reviewSel" class="ghost">راجع المحدد يا بلا كود</button><span id="st"></span></div>
 <script>
 let last=0;const $=id=>document.getElementById(id);
 try{$("code").value=localStorage.getItem("teamCode")||""}catch(e){}
@@ -263,12 +278,31 @@ async function load(){const code=$("code").value.trim();if(!code)return;try{loca
  else if(rest)div.appendChild(document.createTextNode(rest));
  $("list").appendChild(div);continue}
  if(m.content.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent=m.content.slice(0,220)+"… (دوس لعرض الكل)";det.appendChild(sum);det.appendChild(document.createTextNode(m.content));div.appendChild(det)}else div.appendChild(document.createTextNode(m.content));$("list").appendChild(div)}if(window.__firstLoad===undefined||window.__nearBottom)window.scrollTo(0,document.body.scrollHeight);window.__firstLoad=false}
-$("send").onclick=async()=>{const content=$("text").value.trim();if(!content)return;
- const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender:$("sender").value,content})});
- if(r.ok){$("text").value="";$("st").textContent="اتحفظت ✅";load()}else $("st").textContent="ما اتبعتتش، شيك على الكود"};
-$("files").onchange=async()=>{for(const f of $("files").files){const buf=new Uint8Array(await f.arrayBuffer());let bin="";for(let i=0;i<buf.length;i+=32768)bin+=String.fromCharCode(...buf.subarray(i,i+32768));
- const r=await fetch("/team/file",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender:$("sender").value,name:f.name,data:btoa(bin),note:$("text").value.trim()})});
- $("st").textContent=r.ok?("اترفع "+f.name+" ✅"):("فشل رفع "+f.name)} $("text").value="";load()};
+const PLAT=[["Muse AI","https://claude.ai"],["بلا كود","/"],["Instinct","#"],["Cue","#"],["Gemini","https://gemini.google.com"],["Hark","#"]];
+function platLinks(){try{return JSON.parse(localStorage.getItem("platLinks"))||{}}catch(e){return{}}}
+function renderPlat(){const saved=platLinks();$("platforms").innerHTML="";for(const [name,def] of PLAT){const url=saved[name]||def;const d=document.createElement("div");d.className="pcard";const b=document.createElement("b");b.textContent=name;d.appendChild(b);const a=document.createElement("a");a.textContent="افتح في تبويب جديد";a.href=url;a.target="_blank";a.rel="noopener";d.appendChild(a);const e=document.createElement("button");e.className="ghost";e.textContent="تعديل الرابط";e.onclick=()=>{const v=prompt("رابط "+name,url==="#"?"":url);if(v!==null){const m=platLinks();m[name]=v.trim()||"#";try{localStorage.setItem("platLinks",JSON.stringify(m))}catch(x){}renderPlat()}};d.appendChild(document.createTextNode(" "));d.appendChild(e);$("platforms").appendChild(d)}}
+renderPlat();
+$("copyQ").onclick=async()=>{const t=$("text").value.trim();if(!t){$("st").textContent="اكتب السؤال الأول";return}await navigator.clipboard.writeText(t);$("st").textContent="اتنسخ السؤال، الصقه في أي منصة ✅"};
+function socialCards(){try{return JSON.parse(localStorage.getItem("socialCards"))||[]}catch(e){return[]}}
+function renderSocial(){const cards=socialCards();$("social").innerHTML=cards.length?"":"<span class=small>لا بطاقات بعد — ميمو يضيف أول حالة.</span>";cards.forEach((c,i)=>{const d=document.createElement("div");d.className="scard";d.textContent=c.name+" · "+c.status+" · "+c.date+" · الجاي: "+c.next+" ";if(c.link){const a=document.createElement("a");a.href=c.link;a.target="_blank";a.rel="noopener";a.textContent="الرابط";a.style.color="var(--accent)";d.appendChild(a)}const del=document.createElement("button");del.className="ghost";del.textContent="حذف";del.onclick=()=>{const m=socialCards();m.splice(i,1);try{localStorage.setItem("socialCards",JSON.stringify(m))}catch(x){}renderSocial()};d.appendChild(document.createTextNode(" "));d.appendChild(del);$("social").appendChild(d)})}
+renderSocial();
+$("addSocial").onclick=()=>{const name=prompt("اسم الجروب/البوست");if(!name)return;const link=prompt("الرابط","")||"";const status=prompt("الحالة: اتنشر / مجدول / مستني موافقة أدمن / مرفوض","مستني موافقة أدمن")||"";const date=prompt("التاريخ",new Date().toISOString().slice(0,10))||"";const next=prompt("الخطوة الجاية","")||"";const m=socialCards();m.push({name,link,status,date,next});try{localStorage.setItem("socialCards",JSON.stringify(m))}catch(e){}renderSocial()};
+const ALLOWED=["pdf","docx","xlsx","pptx","txt","csv","md","html","json","png","jpg","jpeg","gif","webp","mp3","mp4"];
+let pending=[];
+function renderPreview(){$("preview").innerHTML="";pending.forEach((f,i)=>{const d=document.createElement("span");d.className="chip";d.textContent=f.name+" ("+Math.max(1,Math.round(f.size/1024))+"KB)";const x=document.createElement("button");x.textContent="حذف";x.onclick=()=>{pending.splice(i,1);renderPreview()};d.appendChild(x);$("preview").appendChild(d)})}
+function addFiles(list){for(const f of list){const ext=(f.name.split(".").pop()||"").toLowerCase();if(!ALLOWED.includes(ext)){$("st").textContent="مرفوض قبل الرفع: "+f.name+" (نوع غير مسموح)";continue}if(f.size>8*1024*1024){$("st").textContent="مرفوض قبل الرفع: "+f.name+" (أكبر من 8MB)";continue}if(pending.length>=10){$("st").textContent="الحد الأقصى 10 ملفات";break}if(pending.some(p=>p.name===f.name&&p.size===f.size)){$("st").textContent="الملف مضاف قبل كده: "+f.name;continue}pending.push(f)}renderPreview()}
+$("files").onchange=()=>{addFiles($("files").files);$("files").value=""};
+$("drop").ondragover=e=>{e.preventDefault()};
+$("drop").ondrop=e=>{e.preventDefault();addFiles(e.dataTransfer.files)};
+document.addEventListener("paste",e=>{if(e.clipboardData&&e.clipboardData.files.length)addFiles(e.clipboardData.files)});
+$("send").onclick=async()=>{const content=$("text").value.trim();if(!content&&!pending.length)return;
+ if(!pending.length){const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender:$("sender").value,content})});
+ if(r.ok){$("text").value="";$("st").textContent="اتحفظت ✅";load()}else $("st").textContent="ما اتبعتتش، شيك على الكود";return}
+ const failed=[];let first=true;
+ for(const f of pending){try{const buf=new Uint8Array(await f.arrayBuffer());let bin="";for(let i=0;i<buf.length;i+=32768)bin+=String.fromCharCode(...buf.subarray(i,i+32768));
+ const r=await fetch("/team/file",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender:$("sender").value,name:f.name,data:btoa(bin),note:first?content:""})});
+ if(r.ok){$("st").textContent="اترفع "+f.name+" ✅"}else{failed.push(f);$("st").textContent="فشل رفع "+f.name+" — الباقي بيكمل"}}catch(e){failed.push(f);$("st").textContent="فشل رفع "+f.name+" — الباقي بيكمل"}first=false}
+ pending=failed;renderPreview();if(!failed.length)$("text").value="";load()};
 function selected(){return[...document.querySelectorAll(".sel:checked")].map(c=>c.dataset.text)}
 $("copySel").onclick=async()=>{const t=selected().join("\\n---\\n");if(t){await navigator.clipboard.writeText(t);$("st").textContent="اتنسخ المحدد ✅"}};
 $("reviewSel").onclick=async()=>{const t=selected().join("\\n---\\n");if(!t)return;
