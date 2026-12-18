@@ -443,9 +443,14 @@ button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--
 .fprev{width:100%;margin-top:8px}.fprev img{max-width:100%;border-radius:10px}.fprev iframe{width:100%;height:320px;border:1px solid var(--border);border-radius:10px;background:#fff}
 .fprev table{border-collapse:collapse;font-size:12px}.fprev td{border:1px solid var(--border);padding:4px 8px}
 .mstat{font-size:11px;color:var(--muted);display:block}
+main{display:flex;flex-direction:column;height:calc(100dvh - 32px);min-height:0}
+#roomHeader{position:sticky;top:0;z-index:15;background:var(--bg);border-bottom:1px solid var(--border);padding-bottom:6px;flex:0 0 auto}
+#list{flex:1 1 auto;overflow-y:auto;min-height:0;padding:4px 2px;scroll-behavior:smooth}
+#composer{position:sticky;bottom:0;z-index:15;background:var(--bg);border-top:1px solid var(--border);padding-top:6px;flex:0 0 auto}
+#searchResults,#pinnedBox{max-height:22vh;overflow-y:auto;flex:0 0 auto}
 @media(min-width:1101px){body{padding-left:316px;padding-right:328px}}
 @media(max-width:1100px) and (min-width:821px){#profile,#rail{display:none}body{padding-left:316px}}
-@media(max-width:820px){#sidebar{transform:translateX(-105%);transition:transform .2s}#sidebar.open{transform:none}#rail{display:none}#profile{right:0;transform:translateX(105%);transition:transform .2s}#profile.open{transform:none}#sideToggle,#profToggle{display:block}body{padding-top:56px}}
+@media(max-width:820px){main{height:calc(100dvh - 72px)}#sidebar{transform:translateX(-105%);transition:transform .2s}#sidebar.open{transform:none}#rail{display:none}#profile{right:0;transform:translateX(105%);transition:transform .2s}#profile.open{transform:none}#sideToggle,#profToggle{display:block}body{padding-top:56px}}
 </style></head>
 <body><button id="sideToggle" class="ghost">النماذج</button><button id="profToggle" class="ghost">الإعدادات</button>
 <nav id="rail" aria-label="شريط الإعدادات"><span class="on" title="الشات">◐</span><span title="النماذج">◎</span><span title="المنصات">▦</span><span title="السوشيال">✓</span><span title="الإعدادات">⚙</span></nav>
@@ -471,17 +476,17 @@ button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--
 <h2 style="text-align:right">أدوار الفريق</h2>
 <div class="small" style="text-align:right">بيكاتشو القائد (يوتيوب وحسابات) · ميمو (فيسبوك/إنستجرام) · بلا كود (برمجة/بحث) · زيكو (مساعدة/مراجعة)</div>
 </aside>
-<main><h1>غرفة قيادة سامح</h1><div class="sub">بيكاتشو القائد (يوتيوب وحسابات) · ميمو (فيسبوك/إنستجرام) · بلا كود (برمجة/بحث) · زيكو (مساعدة/مراجعة)</div>
+<main><header id="roomHeader"><h1>غرفة قيادة سامح</h1><div class="sub">بيكاتشو القائد (يوتيوب وحسابات) · ميمو (فيسبوك/إنستجرام) · بلا كود (برمجة/بحث) · زيكو (مساعدة/مراجعة)</div>
 <div class="row"><input id="code" placeholder="كود الفريق" size="18"><button id="login">دخول وتحميل الشات</button><select id="sender"><option>سامح</option><option>بيكاتشو</option><option>ميمو</option><option>بلا كود</option><option>زيكو</option></select></div>
 <div class="row"><input id="search" placeholder="ابحث في الشات والملفات…" style="flex:1"><button id="searchBtn" class="ghost">بحث</button><button id="searchClear" class="ghost">مسح</button></div>
-<div id="searchResults"></div>
+</header><div id="searchResults"></div>
 <div id="pinnedBox"><b>📌 المثبتة</b><div id="pinnedList"></div></div>
 <div id="list"></div>
-<div class="row"><label><input type="checkbox" id="meetingMode"> وضع اجتماع (سؤال لكذا نموذج)</label><span id="meetingModels"></span></div>
+<div id="composer"><div class="row"><label><input type="checkbox" id="meetingMode"> وضع اجتماع (سؤال لكذا نموذج)</label><span id="meetingModels"></span></div>
 <textarea id="text" placeholder="اكتب رسالتك للفريق…"></textarea>
 <div id="drop">اسحب ملفات هنا أو الصقها (Ctrl+V) أو اخترها — أنواع مسموحة: pdf, docx, xlsx, pptx, txt, csv, md, html, json, png, jpg, jpeg, gif, webp, mp3, mp4 — حد أقصى 10 ملفات، 8MB للملف.</div>
 <div id="preview"></div>
-<div class="row"><button id="send">ابعت</button><label>📎 ارفق ملفات <input id="files" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.md,.html,.json,.png,.jpg,.jpeg,.gif,.webp,.mp3,.mp4"></label><button id="copySel" class="ghost">انسخ المحدد</button><button id="reviewSel" class="ghost">راجع المحدد يا بلا كود</button><span id="st"></span></div></main>
+<div class="row"><button id="send">ابعت</button><label>📎 ارفق ملفات <input id="files" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.md,.html,.json,.png,.jpg,.jpeg,.gif,.webp,.mp3,.mp4"></label><button id="copySel" class="ghost">انسخ المحدد</button><button id="reviewSel" class="ghost">راجع المحدد يا بلا كود</button><span id="st"></span></div></div></main>
 <script>
 let last=0;const $=id=>document.getElementById(id);
 try{$("code").value=localStorage.getItem("teamCode")||""}catch(e){}
@@ -510,7 +515,7 @@ async function load(){const code=$("code").value.trim();if(!code)return;try{loca
  if(rest.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent="محتوى الملف (دوس للعرض)";det.appendChild(sum);det.appendChild(document.createTextNode(rest));div.appendChild(det)}
  else if(rest)div.appendChild(document.createTextNode(rest));
  $("list").appendChild(div);continue}
- if(m.content.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent=m.content.slice(0,220)+"… (دوس لعرض الكل)";det.appendChild(sum);det.appendChild(document.createTextNode(m.content));div.appendChild(det)}else div.appendChild(document.createTextNode(m.content));$("list").appendChild(div);if(m.meeting===1){const g=document.createElement("div");g.className="meetGrid";g.id="meet-"+m.id;$("list").appendChild(g)}}if(window.__firstLoad===undefined||window.__nearBottom)window.scrollTo(0,document.body.scrollHeight);window.__firstLoad=false}
+ if(m.content.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent=m.content.slice(0,220)+"… (دوس لعرض الكل)";det.appendChild(sum);det.appendChild(document.createTextNode(m.content));div.appendChild(det)}else div.appendChild(document.createTextNode(m.content));$("list").appendChild(div);if(m.meeting===1){const g=document.createElement("div");g.className="meetGrid";g.id="meet-"+m.id;$("list").appendChild(g)}}if(window.__firstLoad===undefined||window.__nearBottom)$("list").scrollTop=$("list").scrollHeight;window.__firstLoad=false}
 const PLAT=[["Muse AI","https://claude.ai"],["بلا كود","/"],["Instinct","#"],["Cue","#"],["Gemini","https://gemini.google.com"],["Hark","#"]];
 
 const ONLINE=[["gemini-4-hydrogen","Google Gemini"],["openai/gpt-oss-120b","Groq"],["qwen/qwen3.8-27b","Groq"],["gemini-3.6-flash","Google Gemini"],["gemini-3.1-flash-lite","Google Gemini"],["gemma-4-31b-it","Google Gemma"],["openai/gpt-oss-20b","Groq"],["@cf/google/gemma-4-26b-a4b-it","Cloudflare"],["kilo-auto/free","Kilo"],["google/gemma-4-31b-it:free","OpenRouter"],["z-ai/glm-5.3:free","OpenRouter"],["@cf/moonshotai/kimi-k2.6","Cloudflare"],["nvidia/nemotron-3-ultra-550b-a55b:free","OpenRouter"],["@cf/qwen/qwen2.5-coder-32b-instruct","Cloudflare"],["gemini-3.8-flash","Google Gemini"],["nvidia/nemotron-3.5-super-vl:free","OpenRouter"]];
@@ -541,7 +546,7 @@ $("drop").ondragover=e=>{e.preventDefault()};
 $("drop").ondrop=e=>{e.preventDefault();addFiles(e.dataTransfer.files)};
 document.addEventListener("paste",e=>{if(e.clipboardData&&e.clipboardData.files.length)addFiles(e.clipboardData.files)});
 $("send").onclick=async()=>{const content=$("text").value.trim();if(!content&&!pending.length)return;
- if(!pending.length){const sender=$("sender").value;$("text").value="";const opt=document.createElement("div");opt.className="msg";opt.style.opacity="0.6";const w=document.createElement("span");w.className="who";w.textContent=sender+": ";opt.appendChild(w);opt.appendChild(document.createTextNode(content));$("list").appendChild(opt);window.scrollTo(0,document.body.scrollHeight);$("st").textContent="بيتبعت…";
+ if(!pending.length){const sender=$("sender").value;$("text").value="";const opt=document.createElement("div");opt.className="msg";opt.style.opacity="0.6";const w=document.createElement("span");w.className="who";w.textContent=sender+": ";opt.appendChild(w);opt.appendChild(document.createTextNode(content));$("list").appendChild(opt);$("list").scrollTop=$("list").scrollHeight;$("st").textContent="بيتبعت…";
  const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender,content,meeting:$("meetingMode").checked?[...document.querySelectorAll(".meetSel:checked")].map(c=>c.value):undefined})}).catch(()=>null);
  opt.remove();if(r&&r.ok){$("st").textContent="اتحفظت ✅";load()}else{$("text").value=content;$("st").textContent="ما اتبعتتش، شيك على الكود"}return}
  $("text").value="";$("st").textContent="بيترفع…";
@@ -557,7 +562,7 @@ $("reviewSel").onclick=async()=>{const t=selected().join("\\n---\\n");if(!t)retu
  $("st").textContent=r.ok?"اتبعتت للمراجعة ✅":"فشل الإرسال";load()};
 try{if(localStorage.getItem("teamTheme")==="light")document.body.classList.add("light")}catch(e){}
 $("theme").onclick=()=>{document.body.classList.toggle("light");try{localStorage.setItem("teamTheme",document.body.classList.contains("light")?"light":"dark")}catch(e){}};
-window.__nearBottom=true;window.addEventListener("scroll",()=>{window.__nearBottom=(window.innerHeight+window.scrollY>document.body.scrollHeight-160)});
+window.__nearBottom=true;$("list").addEventListener("scroll",()=>{const l=$("list");window.__nearBottom=(l.scrollTop+l.clientHeight>l.scrollHeight-160)});
 function renderPinned(list){const box=$("pinnedBox");if(!list.length){box.style.display="none";return}box.style.display="block";$("pinnedList").innerHTML="";for(const m of list){const d=document.createElement("div");d.className="small";d.textContent=m.sender+": "+m.content.slice(0,200);$("pinnedList").appendChild(d)}}
 function ago(ts){const s=Math.max(0,Math.round((Date.now()-ts)/1000));if(s<60)return "من "+s+" ث";if(s<3600)return "من "+Math.round(s/60)+" د";return "من "+Math.round(s/3600)+" س"}
 function renderStatus(list){for(const st of list){const el=document.getElementById("mstat-"+st.sender);if(el)el.textContent=(st.ok?"🟢 شغال":"🟠 مشغول")+" · آخر رد "+ago(st.ts)+" · "+(st.latency/1000).toFixed(1)+" ث"}}
