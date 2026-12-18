@@ -159,6 +159,7 @@ const TEAM_ROLES = {
   "Kimi": "نموذج مشارك — ناديه بـ @Kimi",
   "Kilo": "نموذج مشارك — ناديه بـ @Kilo",
 };
+const TEAM_BOTS = ["بيكاتشو", "ميمو", "زيكو"];
 // Gateway models as independent room members: reply only when سامح/بيكاتشو mention them.
 const TEAM_MODELS = [
   { sender: "Gemini", provider: "gemini-4", mention: /@gemini|جيمني|جيميني|\bgemini\b/i },
@@ -233,10 +234,11 @@ async function teamPost(request, env, ctx) {
   const content = String(body.content || "").trim().slice(0, 20000);
   if (!TEAM_ROLES[sender] || !content) return json({ error: "unknown sender or empty content" }, 400);
   await ensureSchema(env);
-  const meetingList = Array.isArray(body.meeting) ? body.meeting.filter(x => TEAM_MODELS.some(m => m.sender === x) || x === "بلا كود").slice(0, 6) : [];
-  const splitList = Array.isArray(body.split) ? [...new Set(body.split.filter(x => TEAM_MODELS.some(m => m.sender === x) || x === "بلا كود"))].slice(0, 6) : [];
-  const isSplit = splitList.length >= 2 && (sender === "سامح" || sender === "بيكاتشو");
-  const isMeeting = !isSplit && meetingList.length >= 2 && (sender === "سامح" || sender === "بيكاتشو");
+  const participant = x => TEAM_MODELS.some(m => m.sender === x) || x === "بلا كود" || TEAM_BOTS.includes(x);
+  const meetingList = Array.isArray(body.meeting) ? [...new Set(body.meeting.filter(participant))].slice(0, 12) : [];
+  const splitList = Array.isArray(body.split) ? [...new Set(body.split.filter(participant))].slice(0, 12) : [];
+  const isSplit = splitList.length >= 1 && (sender === "سامح" || sender === "بيكاتشو");
+  const isMeeting = !isSplit && meetingList.length >= 1 && (sender === "سامح" || sender === "بيكاتشو");
   const threadId = await teamThreadId(env, body.thread_id);
   const ins = await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, meeting, thread_id) VALUES (?, ?, ?, ?, ?)").bind(sender, content, Date.now(), isSplit ? 3 : isMeeting ? 1 : 0, threadId).run();
   await env.DB.prepare("UPDATE team_threads SET updated = ? WHERE id = ?").bind(Date.now(), threadId).run().catch(() => {});
@@ -255,7 +257,7 @@ async function teamPost(request, env, ctx) {
   const jobs = isSplit
     ? [{ sender: "Groq", provider: "groq", meeting: 0, kind: "split-plan", ref_id: splitId }]
     : isMeeting
-    ? meetingList.map(x => ({ sender: x, provider: (TEAM_MODELS.find(m => m.sender === x) || {}).provider || "", meeting: 1 }))
+    ? meetingList.filter(x => !TEAM_BOTS.includes(x)).map(x => ({ sender: x, provider: (TEAM_MODELS.find(m => m.sender === x) || {}).provider || "", meeting: 1 }))
     : mentionedModels.map(m => ({ sender: m.sender, provider: m.provider, meeting: 0 }));
   const addressedOther = (/ميمو|بيكاتشو|زيكو/.test(content) || mentionedModels.length) && !/بلا\s*كود/.test(content);
   if (!isSplit && !isMeeting && sender !== "بلا كود" && !TEAM_MODELS.some(m => m.sender === sender) && (/بلا\s*كود/.test(content) || ((sender === "سامح" || sender === "بيكاتشو") && !addressedOther))) {
@@ -263,6 +265,22 @@ async function teamPost(request, env, ctx) {
   }
   for (const j of jobs) {
     await env.DB.prepare("INSERT INTO team_pending (msg_id, sender, provider, status, ts, meeting, thread_id, kind, ref_id) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?)").bind(id, j.sender, j.provider, Date.now(), j.meeting, threadId, j.kind || "reply", j.ref_id || null).run();
+  }
+  // Bot teammates (ميمو/زيكو/بيكاتشو) reply through their own bots/brain,
+  // not gateway jobs: post a summons naming each selected bot with the
+  // question; the page shows a waiting card that fills when they reply.
+  if (isMeeting) {
+    for (const bot of meetingList.filter(x => TEAM_BOTS.includes(x))) {
+      await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting, thread_id) VALUES ('بيكاتشو', ?, ?, ?, 6, ?)").bind("📣 " + bot + "، مطلوب ردك في الاجتماع ده على سؤال سامح اللي فوق: «" + content.slice(0, 500) + "» — رد هنا في الشات ده.", Date.now(), id, threadId).run();
+    }
+  }
+  // A bot posting in a thread completes its oldest pending split part there.
+  if (TEAM_BOTS.includes(sender)) {
+    const pendingPart = await env.DB.prepare("SELECT p.id, p.task_id FROM team_split_parts p JOIN team_splits sp ON sp.id = p.split_id WHERE p.assignee = ? AND p.status != 'خلص' AND sp.thread_id = ? ORDER BY p.id ASC LIMIT 1").bind(sender, threadId).first().catch(() => null);
+    if (pendingPart) {
+      await env.DB.prepare("UPDATE team_split_parts SET status = 'خلص', reply = ?, updated = ? WHERE id = ?").bind(content.slice(0, 6000), Date.now(), pendingPart.id).run();
+      if (pendingPart.task_id) await env.DB.prepare("UPDATE team_tasks SET status = 'خلص', updated = ? WHERE id = ?").bind(Date.now(), pendingPart.task_id).run();
+    }
   }
   if (jobs.length && ctx && ctx.waitUntil) ctx.waitUntil(teamProcessPending(env, ctx, request.url).catch(() => {}));
   return json({ ok: true, id, thread_id: threadId });
@@ -389,12 +407,21 @@ async function teamSplitJob(env, ctx, requestUrl, job) {
     for (let i = 0; i < participants.length; i++) {
       const part = String(parts[i]).trim().slice(0, 600);
       const tins = await env.DB.prepare("INSERT INTO team_tasks (title, assignee, status, created, updated) VALUES (?, ?, 'شغال', ?, ?)").bind("🧩 جزء " + (i + 1) + ": " + part.slice(0, 200), participants[i], Date.now(), Date.now()).run();
-      const pins = await env.DB.prepare("INSERT INTO team_split_parts (split_id, assignee, part, status, task_id, created, updated) VALUES (?, ?, ?, 'شغال', ?, ?, ?)").bind(split.id, participants[i], part, tins.meta.last_row_id, Date.now(), Date.now()).run();
-      await env.DB.prepare("INSERT INTO team_pending (msg_id, sender, provider, status, ts, meeting, thread_id, kind, ref_id) VALUES (?, ?, '', 'pending', ?, 0, ?, 'split-part', ?)").bind(split.msg_id, participants[i], Date.now(), split.thread_id, pins.meta.last_row_id).run();
+      const isBot = TEAM_BOTS.includes(participants[i]);
+      const pins = await env.DB.prepare("INSERT INTO team_split_parts (split_id, assignee, part, status, task_id, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(split.id, participants[i], part, isBot ? "منتظر رد" : "شغال", tins.meta.last_row_id, Date.now(), Date.now()).run();
+      if (isBot) {
+        await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting, thread_id) VALUES ('بيكاتشو', ?, ?, ?, 6, ?)").bind("📣 " + participants[i] + "، جزئك في المهمة المقسمة: " + part + " — نفّذه ورد هنا في الشات ده، وجزئك هيتسجل ويتجمع.", Date.now(), split.msg_id, split.thread_id).run();
+      } else {
+        await env.DB.prepare("INSERT INTO team_pending (msg_id, sender, provider, status, ts, meeting, thread_id, kind, ref_id) VALUES (?, ?, '', 'pending', ?, 0, ?, 'split-part', ?)").bind(split.msg_id, participants[i], Date.now(), split.thread_id, pins.meta.last_row_id).run();
+      }
       lines.push((i + 1) + ". " + participants[i] + ": " + part);
     }
     await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting, thread_id) VALUES ('بيكاتشو', ?, ?, ?, 4, ?)").bind("🧩 اتقسمت المهمة على " + participants.length + "، كل واحد جزء واحد بس:\n" + lines.join("\n"), Date.now(), split.msg_id, split.thread_id).run();
     await done(!!planned);
+    if (!participants.some(x => !TEAM_BOTS.includes(x))) {
+      const claim = await env.DB.prepare("UPDATE team_splits SET status = 'تجميع', updated = ? WHERE id = ? AND status = 'شغال'").bind(Date.now(), split.id).run();
+      if (claim.meta.changes) await env.DB.prepare("INSERT INTO team_pending (msg_id, sender, provider, status, ts, meeting, thread_id, kind, ref_id) VALUES (?, 'Groq', 'groq', 'pending', ?, 0, ?, 'split-merge', ?)").bind(split.msg_id, Date.now(), split.thread_id, split.id).run();
+    }
     if (ctx && ctx.waitUntil) ctx.waitUntil(teamProcessPending(env, ctx, requestUrl).catch(() => {}));
     return;
   }
@@ -411,7 +438,7 @@ async function teamSplitJob(env, ctx, requestUrl, job) {
     if (part.task_id) await env.DB.prepare("UPDATE team_tasks SET status = 'خلص', updated = ? WHERE id = ?").bind(Date.now(), part.task_id).run();
     await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting, thread_id) VALUES (?, ?, ?, ?, 4, ?)").bind(part.assignee, "🧩 جزئي: " + part.part + "\n" + text, Date.now(), split.msg_id, split.thread_id).run();
     await done(!!reply);
-    const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM team_split_parts WHERE split_id = ? AND status != 'خلص'").bind(split.id).first();
+    const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM team_split_parts WHERE split_id = ? AND status != 'خلص' AND assignee NOT IN ('بيكاتشو', 'ميمو', 'زيكو')").bind(split.id).first();
     if (left && left.n === 0) {
       const claim = await env.DB.prepare("UPDATE team_splits SET status = 'تجميع', updated = ? WHERE id = ? AND status = 'شغال'").bind(Date.now(), split.id).run();
       if (claim.meta.changes) {
@@ -424,13 +451,16 @@ async function teamSplitJob(env, ctx, requestUrl, job) {
   if (job.kind === "split-merge") {
     const split = await env.DB.prepare("SELECT * FROM team_splits WHERE id = ?").bind(job.ref_id).first();
     if (!split || split.status === "خلص") return;
-    const { results } = await env.DB.prepare("SELECT assignee, part, reply FROM team_split_parts WHERE split_id = ? ORDER BY id ASC").bind(split.id).all();
-    const merged = await teamCallModel(env, ctx, requestUrl, "Groq",
+    const { results: allParts } = await env.DB.prepare("SELECT assignee, part, reply, status FROM team_split_parts WHERE split_id = ? ORDER BY id ASC").bind(split.id).all();
+    const results = allParts.filter(r => r.status === "خلص" && r.reply);
+    const pendingBots = allParts.filter(r => r.status !== "خلص");
+    const merged = results.length ? await teamCallModel(env, ctx, requestUrl, "Groq",
       "أنت مجمّع نتائج. ادمج الأجزاء في نتيجة واحدة نهائية منظمة بالمصري، من غير تكرار ومن غير إضافة من عندك.",
       "المهمة: " + split.task.slice(0, 1000) + "\n\nالأجزاء:\n" + results.map((r, i) => "جزء " + (i + 1) + " (" + r.assignee + "): " + String(r.reply || "").slice(0, 2000)).join("\n\n"),
-      1500, "merge-" + split.id);
-    const body = merged || results.map((r, i) => "جزء " + (i + 1) + " (" + r.assignee + "):\n" + (r.reply || "")).join("\n\n");
-    const partsText = results.map((r, i) => "جزء " + (i + 1) + " — " + r.assignee + ": " + r.part + "\n" + (r.reply || "")).join("\n\n");
+      1500, "merge-" + split.id) : null;
+    const pendingNote = pendingBots.length ? "\n\n⏳ أجزاء لسه منتظرة رد أصحابها (هتظهر في بطاقات الانتظار لما يردوا):\n" + pendingBots.map(r => "- " + r.assignee + ": " + r.part).join("\n") : "";
+    const body = (merged || results.map((r, i) => "جزء " + (i + 1) + " (" + r.assignee + "):\n" + (r.reply || "")).join("\n\n") || "لسه مفيش أجزاء خلصت.") + pendingNote;
+    const partsText = allParts.map((r, i) => "جزء " + (i + 1) + " — " + r.assignee + ": " + r.part + "\n" + (r.reply || "(منتظر رد)")).join("\n\n");
     await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting, thread_id) VALUES ('بيكاتشو', ?, ?, ?, 5, ?)").bind("✅ النتيجة المجمعة:\n" + body + "\n\n— الأجزاء —\n" + partsText, Date.now(), split.msg_id, split.thread_id).run();
     await env.DB.prepare("UPDATE team_splits SET status = 'خلص', updated = ? WHERE id = ?").bind(Date.now(), split.id).run();
     await done(!!merged);
@@ -641,6 +671,8 @@ async function load(){const code=$("code").value.trim();if(!code)return;try{loca
  const d=await r.json();try{renderPinned(d.pinned||[])}catch(e){console.error(e)}try{renderStatus(d.status||[])}catch(e){console.error(e)}window.__votes={};for(const v of (d.votes||[]))window.__votes[v.msg_id]=v.votes;
  for(const m of d.messages){last=m.id;
  if((m.meeting===2||m.meeting===4)&&m.reply_to){const grid=document.getElementById("meet-"+m.reply_to);if(grid){const card=document.createElement("div");card.className="meetCard";const w=document.createElement("div");w.className="small";w.textContent=(m.meeting===4?"جزء ":"رد ")+m.sender;card.appendChild(w);const body=document.createElement("div");body.style.whiteSpace="pre-wrap";body.textContent=m.content;card.appendChild(body);if(m.meeting===2){const vb=document.createElement("button");vb.className="ghost";vb.textContent="صوّت ("+(window.__votes[m.id]||0)+")";vb.onclick=async()=>{const vr=await fetch("/team/vote",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),msg_id:m.id})});const vd=await vr.json().catch(()=>({}));vb.textContent="صوّت ("+(vd.votes||0)+")"};card.appendChild(vb)}grid.appendChild(card);continue}}
+ if(m.meeting===6&&m.reply_to){const grid=document.getElementById("meet-"+m.reply_to);const bot=["بيكاتشو","ميمو","زيكو"].find(b=>m.content.includes(b));if(grid&&bot){const card=document.createElement("div");card.className="meetCard";card.dataset.wait=bot;const w=document.createElement("div");w.className="small";w.textContent="في انتظار رد "+bot+"…";card.appendChild(w);const body=document.createElement("div");body.className="waitBody";body.style.whiteSpace="pre-wrap";body.textContent=m.content;card.appendChild(body);grid.appendChild(card);continue}}
+ if(["بيكاتشو","ميمو","زيكو"].includes(m.sender)){const wait=document.querySelector("[data-wait=\""+m.sender+"\"]");if(wait){wait.querySelector(".small").textContent="رد "+m.sender;wait.querySelector(".waitBody").textContent=m.content;delete wait.dataset.wait;continue}}
  if(m.meeting===5){const div=document.createElement("div");div.className="msg";div.style.borderColor="var(--accent)";const seg=m.content.split("\\n\\n— الأجزاء —\\n");const main=document.createElement("div");main.style.whiteSpace="pre-wrap";main.textContent=seg[0];div.appendChild(main);if(seg[1]){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent="الأجزاء الأصلية (دوس للعرض)";det.appendChild(sum);const pb=document.createElement("div");pb.style.whiteSpace="pre-wrap";pb.textContent=seg[1];det.appendChild(pb);div.appendChild(det)}$("list").appendChild(div);continue}
  const div=document.createElement("div");div.className="msg";div.dataset.mid=m.id;
  const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";who.style.color={"سامح":"#FF7A1A","بيكاتشو":"#FFD60A","ميمو":"#4CC9F0","بلا كود":"#80ED99","زيكو":"#F72585","Gemini":"#4285F4","Groq":"#F55036","Coder":"#76B900","Qwen":"#615CED","Gemma":"#34A853","GLM":"#7C3AED","Kimi":"#111827","Kilo":"#F97316"}[m.sender]||"inherit";div.appendChild(who);const pb=document.createElement("button");pb.className="ghost pinBtn";pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";pb.onclick=async()=>{await fetch("/team/pin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),id:m.id,pinned:m.pinned?0:1,thread_id:curThread})});m.pinned=m.pinned?0:1;pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";load()};div.appendChild(pb);
@@ -720,8 +752,8 @@ $("taskAdd").onclick=async()=>{const title=$("taskTitle").value.trim();if(!title
 $("searchBtn").onclick=async()=>{const q=$("search").value.trim();if(!q)return;const r=await fetch("/team/search?q="+encodeURIComponent(q)+"&thread="+curThread+"&code="+encodeURIComponent($("code").value.trim()));const d=await r.json().catch(()=>({messages:[]}));const box=$("searchResults");box.innerHTML="<b>نتائج البحث ("+d.messages.length+")</b>";
  for(const m of d.messages){const dv=document.createElement("div");dv.className="msg";dv.textContent=m.sender+": "+m.content.slice(0,400);box.appendChild(dv)}};
 $("searchClear").onclick=()=>{$("search").value="";$("searchResults").innerHTML=""};
-for(const n of ["Groq","Qwen","Gemini","Coder","Gemma","GLM","Kimi","Kilo","بلا كود"]){const l=document.createElement("label");l.style.marginInlineEnd="8px";const c=document.createElement("input");c.type="checkbox";c.className="meetSel";c.value=n;if(n==="Groq"||n==="Qwen")c.checked=true;l.appendChild(c);l.appendChild(document.createTextNode(" @"+n));$("meetingModels").appendChild(l)}
-for(const n of ["Groq","Qwen","Gemini","Coder","Gemma","GLM","Kimi","Kilo","بلا كود"]){const l=document.createElement("label");l.style.marginInlineEnd="8px";const c=document.createElement("input");c.type="checkbox";c.className="splitSel";c.value=n;if(n==="Groq"||n==="Qwen")c.checked=true;l.appendChild(c);l.appendChild(document.createTextNode(" @"+n));$("splitModels").appendChild(l)}
+for(const n of ["بيكاتشو","ميمو","زيكو","Groq","Qwen","Gemini","Coder","Gemma","GLM","Kimi","Kilo","بلا كود"]){const l=document.createElement("label");l.style.marginInlineEnd="8px";const c=document.createElement("input");c.type="checkbox";c.className="meetSel";c.value=n;if(n==="Groq"||n==="Qwen")c.checked=true;l.appendChild(c);l.appendChild(document.createTextNode(" "+(["بيكاتشو","ميمو","زيكو","بلا كود"].includes(n)?n:"@"+n)));$("meetingModels").appendChild(l)}
+for(const n of ["بيكاتشو","ميمو","زيكو","Groq","Qwen","Gemini","Coder","Gemma","GLM","Kimi","Kilo","بلا كود"]){const l=document.createElement("label");l.style.marginInlineEnd="8px";const c=document.createElement("input");c.type="checkbox";c.className="splitSel";c.value=n;if(n==="Groq"||n==="Qwen")c.checked=true;l.appendChild(c);l.appendChild(document.createTextNode(" "+(["بيكاتشو","ميمو","زيكو","بلا كود"].includes(n)?n:"@"+n)));$("splitModels").appendChild(l)}
 $("splitMode").onchange=()=>{if($("splitMode").checked)$("meetingMode").checked=false};
 $("meetingMode").onchange=()=>{if($("meetingMode").checked)$("splitMode").checked=false};
 async function loadThreads(){const code=$("code").value.trim();if(!code)return;const r=await fetch("/team/threads",{headers:{"x-team-code":code}}).catch(()=>null);if(!r||!r.ok)return;const d=await r.json();const box=$("threads");box.innerHTML="";
