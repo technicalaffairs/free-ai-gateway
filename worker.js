@@ -248,35 +248,59 @@ button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--
 .chip button{padding:2px 8px;min-height:0;margin-inline-start:6px}
 #drop{border:1px dashed var(--border);border-radius:12px;padding:10px;color:var(--muted);font-size:13px}
 
-#sidebar{position:fixed;left:0;top:0;bottom:0;width:250px;background:var(--surface);border-right:1px solid var(--border);padding:16px 12px;overflow:auto;z-index:20}
-#sidebar h2{font-size:14px;margin:16px 0 8px;color:var(--accent)}
+#rail{position:fixed;right:0;top:0;bottom:0;width:52px;background:var(--surface);border-left:1px solid var(--border);display:flex;flex-direction:column;align-items:center;padding:14px 0;gap:18px;z-index:25}
+#rail span{width:34px;height:34px;border:1px solid var(--border);border-radius:50%;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:15px;background:var(--surface2)}
+#rail span.on{color:var(--accent);border-color:var(--accent)}
+#sidebar{position:fixed;right:52px;top:0;bottom:0;width:290px;background:var(--surface);border-left:1px solid var(--border);padding:16px 14px;overflow:auto;z-index:20}
+#sidebar h2{font-size:14px;margin:18px 0 8px;color:var(--text)}
 #sidebar h2:first-child{margin-top:0}
-.sitem{border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin:6px 0;background:var(--surface2)}
+.sitem{border:1px solid var(--border);border-radius:12px;padding:8px 10px;margin:6px 0;background:var(--surface2)}
 .sitem b{display:block;font-size:13px;word-break:break-word}
 .sitem .small{display:block}
 .sitem a{color:var(--accent);font-weight:700;text-decoration:none;font-size:13px}
 .sitem button{padding:2px 8px;min-height:0;font-size:12px;margin-top:4px}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#1FB866;margin-inline-end:6px}
-#sideToggle{display:none;position:fixed;left:10px;top:10px;z-index:30}
-@media(min-width:821px){body{padding-left:266px}}
-@media(max-width:820px){#sidebar{transform:translateX(-105%);transition:transform .2s}#sidebar.open{transform:none}#sideToggle{display:block}body{padding-top:56px}}
+#profile{position:fixed;left:0;top:0;bottom:0;width:240px;background:var(--surface);border-right:1px solid var(--border);padding:28px 18px;overflow:auto;z-index:20;text-align:center}
+#profile .avatar{width:96px;height:96px;border-radius:50%;margin:0 auto 10px;background:var(--surface2);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:34px;color:var(--accent);font-weight:800}
+#profile .member{text-align:right;border:1px solid var(--border);border-radius:12px;padding:8px 10px;margin:6px 0;background:var(--surface2);font-size:13px}
+#sideToggle,#profToggle{display:none;position:fixed;top:10px;z-index:30}
+#sideToggle{right:10px}#profToggle{left:10px}
+.msg{border-radius:18px}
+@media(min-width:1101px){body{padding-left:256px;padding-right:358px}}
+@media(max-width:1100px) and (min-width:821px){#profile{display:none}body{padding-right:358px}}
+@media(max-width:820px){#sidebar{right:0;transform:translateX(105%);transition:transform .2s}#sidebar.open{transform:none}#rail{display:none}#profile{transform:translateX(-105%);transition:transform .2s}#profile.open{transform:none}#sideToggle,#profToggle{display:block}body{padding-top:56px}}
 </style></head>
-<body><button id="sideToggle" class="ghost">النماذج</button><aside id="sidebar">
+<body><button id="sideToggle" class="ghost">الإعدادات</button><button id="profToggle" class="ghost">الفريق</button>
+<nav id="rail" aria-label="شريط الإعدادات"><span class="on" title="الشات">◐</span><span title="النماذج">◎</span><span title="المنصات">▦</span><span title="السوشيال">✓</span><span title="الإعدادات">⚙</span></nav>
+<aside id="sidebar">
 <h2>نماذج أونلاين</h2><div class="small">نماذج بلا كود اللي بترد فعلًا في الغرفة</div><div id="sideOnline"></div>
 <h2>منصات خارجية</h2><div id="sideExternal"></div>
 <h2>محتاج تضيفها</h2><div id="sideNeeded"></div>
 <div class="row"><button id="addModel" class="ghost">إضافة نموذج</button></div>
-</aside><h1>غرفة قيادة سامح</h1><div class="sub">بيكاتشو القائد (يوتيوب وحسابات) · ميمو (فيسبوك/إنستجرام) · بلا كود (برمجة/بحث) · زيكو (مساعدة/مراجعة)</div>
-<div class="bar" id="platforms"></div>
-<div class="row"><button id="copyQ" class="ghost">انسخ السؤال للكل</button><span class="small">المنصات الخارجية لا ترد تلقائيًا داخل الغرفة (لا يوجد API مجاني)؛ الرد التلقائي من الفريق وبلا كود فقط. دوس «تعديل» لضبط رابط حسابك مرة واحدة.</span></div>
-<h2 style="font-size:16px">حالة السوشيال والجروبات</h2><div class="bar" id="social"></div>
+<h2>المنصات</h2><div class="bar" id="platforms"></div>
+<div class="row"><button id="copyQ" class="ghost">انسخ السؤال للكل</button></div>
+<div class="small">المنصات الخارجية لا ترد تلقائيًا داخل الغرفة (لا يوجد API مجاني)؛ الرد التلقائي من الفريق وبلا كود فقط. دوس «تعديل» لضبط رابط حسابك مرة واحدة.</div>
+<h2>حالة السوشيال والجروبات</h2><div class="bar" id="social"></div>
 <div class="row"><button id="addSocial" class="ghost">أضف بطاقة حالة</button><span class="small">تحديث يدوي: الاسم، الرابط، الحالة، التاريخ، الخطوة الجاية.</span></div>
-<div class="row"><input id="code" placeholder="كود الفريق" size="18"><button id="login">دخول وتحميل الشات</button><button id="theme" class="ghost">نهاري / ليلي</button><select id="sender"><option>سامح</option><option>بيكاتشو</option><option>ميمو</option><option>بلا كود</option><option>زيكو</option></select></div>
+<h2>الإعدادات</h2>
+<div class="row"><button id="theme" class="ghost">نهاري / ليلي</button></div>
+<div class="small">أدوار الفريق: بيكاتشو القائد (يوتيوب وحسابات) · ميمو (فيسبوك/إنستجرام) · بلا كود (برمجة/بحث) · زيكو (مساعدة/مراجعة)</div>
+</aside>
+<aside id="profile"><div class="avatar">ب</div><h1>بيكاتشو</h1><div class="small"><span class="dot"></span>متصل — قائد الفريق</div>
+<h2 style="font-size:14px;text-align:right;margin:22px 0 8px">أعضاء الفريق</h2>
+<div class="member"><b>سامح</b><br><span class="small">صاحب الغرفة</span></div>
+<div class="member"><b>بيكاتشو</b><br><span class="small">قائد · يوتيوب وحسابات</span></div>
+<div class="member"><b>ميمو</b><br><span class="small">فيسبوك وإنستجرام وسوشيال</span></div>
+<div class="member"><b>بلا كود</b><br><span class="small">برمجة وبحث ومراجعة</span></div>
+<div class="member"><b>زيكو</b><br><span class="small">مساعدة ومراجعة</span></div>
+</aside>
+<main><h1>غرفة قيادة سامح</h1><div class="sub">بيكاتشو القائد (يوتيوب وحسابات) · ميمو (فيسبوك/إنستجرام) · بلا كود (برمجة/بحث) · زيكو (مساعدة/مراجعة)</div>
+<div class="row"><input id="code" placeholder="كود الفريق" size="18"><button id="login">دخول وتحميل الشات</button><select id="sender"><option>سامح</option><option>بيكاتشو</option><option>ميمو</option><option>بلا كود</option><option>زيكو</option></select></div>
 <div id="list"></div>
 <textarea id="text" placeholder="اكتب رسالتك للفريق…"></textarea>
 <div id="drop">اسحب ملفات هنا أو الصقها (Ctrl+V) أو اخترها — أنواع مسموحة: pdf, docx, xlsx, pptx, txt, csv, md, html, json, png, jpg, jpeg, gif, webp, mp3, mp4 — حد أقصى 10 ملفات، 8MB للملف.</div>
 <div id="preview"></div>
-<div class="row"><button id="send">ابعت</button><label>📎 ارفق ملفات <input id="files" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.md,.html,.json,.png,.jpg,.jpeg,.gif,.webp,.mp3,.mp4"></label><button id="copySel" class="ghost">انسخ المحدد</button><button id="reviewSel" class="ghost">راجع المحدد يا بلا كود</button><span id="st"></span></div>
+<div class="row"><button id="send">ابعت</button><label>📎 ارفق ملفات <input id="files" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.md,.html,.json,.png,.jpg,.jpeg,.gif,.webp,.mp3,.mp4"></label><button id="copySel" class="ghost">انسخ المحدد</button><button id="reviewSel" class="ghost">راجع المحدد يا بلا كود</button><span id="st"></span></div></main>
 <script>
 let last=0;const $=id=>document.getElementById(id);
 try{$("code").value=localStorage.getItem("teamCode")||""}catch(e){}
@@ -307,7 +331,7 @@ for(const [name,def] of PLAT){if(name==="بلا كود")continue;const url=saved
 customModels().forEach((c,i)=>{ex.appendChild(sideItem(c.name,"نموذج مضاف منك",c.url,null,i))});
 if(!nd.children.length)nd.innerHTML="<span class=small>كله متظبط، مفيش حاجة ناقصة.</span>"}
 $("addModel").onclick=()=>{const name=prompt("اسم النموذج أو المنصة");if(!name)return;const url=prompt("الرابط");if(!url)return;const m=customModels();m.push({name:name.trim(),url:url.trim()});try{localStorage.setItem("customModels",JSON.stringify(m))}catch(e){}renderSidebar()};
-$("sideToggle").onclick=()=>{$("sidebar").classList.toggle("open")};
+$("sideToggle").onclick=()=>{$("sidebar").classList.toggle("open")};$("profToggle").onclick=()=>{$("profile").classList.toggle("open")};
 function platLinks(){try{return JSON.parse(localStorage.getItem("platLinks"))||{}}catch(e){return{}}}
 function renderPlat(){const saved=platLinks();$("platforms").innerHTML="";for(const [name,def] of PLAT){const url=saved[name]||def;const d=document.createElement("div");d.className="pcard";const b=document.createElement("b");b.textContent=name;d.appendChild(b);const a=document.createElement("a");a.textContent="افتح في تبويب جديد";a.href=url;a.target="_blank";a.rel="noopener";d.appendChild(a);const e=document.createElement("button");e.className="ghost";e.textContent="تعديل الرابط";e.onclick=()=>{const v=prompt("رابط "+name,url==="#"?"":url);if(v!==null){const m=platLinks();m[name]=v.trim()||"#";try{localStorage.setItem("platLinks",JSON.stringify(m))}catch(x){}renderPlat()}};d.appendChild(document.createTextNode(" "));d.appendChild(e);$("platforms").appendChild(d)}if(typeof renderSidebar==="function")renderSidebar()}
 renderPlat();renderSidebar();
