@@ -221,7 +221,7 @@ async function teamList(request, env, url, ctx) {
   if (ctx && ctx.waitUntil) ctx.waitUntil(teamProcessPending(env, ctx, request.url).catch(() => {}));
   const after = Number(url.searchParams.get("after") || 0);
   const threadId = await teamThreadId(env, url.searchParams.get("thread"));
-  const { results } = await env.DB.prepare("SELECT id, sender, content, ts, pinned, reply_to, meeting, thread_id FROM team_messages WHERE id > ? AND COALESCE(thread_id, 1) = ? ORDER BY id ASC LIMIT 200").bind(after, threadId).all();
+  const { results } = await env.DB.prepare("SELECT m.id, m.sender, m.content, m.ts, m.pinned, m.reply_to, m.meeting, m.thread_id, m.quote_to, q.sender AS q_sender, substr(q.content, 1, 300) AS q_content FROM team_messages m LEFT JOIN team_messages q ON q.id = m.quote_to WHERE m.id > ? AND COALESCE(m.thread_id, 1) = ? ORDER BY m.id ASC LIMIT 200").bind(after, threadId).all();
   const pinned = (await env.DB.prepare("SELECT id, sender, content, ts FROM team_messages WHERE pinned = 1 AND COALESCE(thread_id, 1) = ? ORDER BY id DESC LIMIT 20").bind(threadId).all()).results;
   const status = (await env.DB.prepare("SELECT sender, ok, latency, ts FROM team_model_status").all()).results;
   const votes = (await env.DB.prepare("SELECT msg_id, votes FROM team_votes").all()).results;
@@ -240,7 +240,15 @@ async function teamPost(request, env, ctx) {
   const isSplit = splitList.length >= 1 && (sender === "سامح" || sender === "بيكاتشو");
   const isMeeting = !isSplit && meetingList.length >= 1 && (sender === "سامح" || sender === "بيكاتشو");
   const threadId = await teamThreadId(env, body.thread_id);
-  const ins = await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, meeting, thread_id) VALUES (?, ?, ?, ?, ?)").bind(sender, content, Date.now(), isSplit ? 3 : isMeeting ? 1 : 0, threadId).run();
+  // Reply-to (quote): separate from reply_to, which links meeting/split cards
+  // to their question. Validated to exist in the same thread.
+  let quoteTo = Number(body.quote_to) || null;
+  let quotedSender = null;
+  if (quoteTo) {
+    const q = await env.DB.prepare("SELECT sender FROM team_messages WHERE id = ? AND COALESCE(thread_id, 1) = ?").bind(quoteTo, threadId).first().catch(() => null);
+    if (q) quotedSender = q.sender; else quoteTo = null;
+  }
+  const ins = await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, meeting, thread_id, quote_to) VALUES (?, ?, ?, ?, ?, ?)").bind(sender, content, Date.now(), isSplit ? 3 : isMeeting ? 1 : 0, threadId, quoteTo).run();
   await env.DB.prepare("UPDATE team_threads SET updated = ? WHERE id = ?").bind(Date.now(), threadId).run().catch(() => {});
   const id = ins.meta.last_row_id;
   // Replies run in the background so sending returns instantly. Jobs are
@@ -260,7 +268,13 @@ async function teamPost(request, env, ctx) {
     ? meetingList.filter(x => !TEAM_BOTS.includes(x)).map(x => ({ sender: x, provider: (TEAM_MODELS.find(m => m.sender === x) || {}).provider || "", meeting: 1 }))
     : mentionedModels.map(m => ({ sender: m.sender, provider: m.provider, meeting: 0 }));
   const addressedOther = (/ميمو|بيكاتشو|زيكو/.test(content) || mentionedModels.length) && !/بلا\s*كود/.test(content);
-  if (!isSplit && !isMeeting && sender !== "بلا كود" && !TEAM_MODELS.some(m => m.sender === sender) && (/بلا\s*كود/.test(content) || ((sender === "سامح" || sender === "بيكاتشو") && !addressedOther))) {
+  // Replying to a model/Bala card continues the discussion with that member.
+  const quotedModel = (!isSplit && !isMeeting && (sender === "سامح" || sender === "بيكاتشو") && quotedSender && quotedSender !== sender)
+    ? TEAM_MODELS.find(m => m.sender === quotedSender) : null;
+  if (quotedModel && !jobs.some(j => j.sender === quotedModel.sender)) {
+    jobs.push({ sender: quotedModel.sender, provider: quotedModel.provider, meeting: 0 });
+  }
+  if (!isSplit && !isMeeting && sender !== "بلا كود" && !TEAM_MODELS.some(m => m.sender === sender) && (/بلا\s*كود/.test(content) || ((sender === "سامح" || sender === "بيكاتشو") && !addressedOther && !quotedModel))) {
     jobs.push({ sender: "بلا كود", provider: "", meeting: 0 });
   }
   for (const j of jobs) {
@@ -333,8 +347,8 @@ const TEAM_FALLBACKS = {
 };
 async function teamGenerateReply(env, ctx, requestUrl, job) {
   const isBala = job.sender === "بلا كود";
-  const { results } = await env.DB.prepare("SELECT sender, content FROM team_messages WHERE COALESCE(thread_id, 1) = ? ORDER BY id DESC LIMIT 12").bind(job.thread_id || 1).all();
-  const transcript = results.reverse().map(m => m.sender + ": " + m.content.slice(0, isBala ? 800 : 2000)).join("\n");
+  const { results } = await env.DB.prepare("SELECT m.sender, m.content, q.sender AS q_sender, substr(q.content, 1, 600) AS q_content FROM team_messages m LEFT JOIN team_messages q ON q.id = m.quote_to WHERE COALESCE(m.thread_id, 1) = ? ORDER BY m.id DESC LIMIT 12").bind(job.thread_id || 1).all();
+  const transcript = results.reverse().map(m => m.sender + ": " + (m.q_sender ? "[ردًا على " + m.q_sender + ": «" + m.q_content + "»] " : "") + m.content.slice(0, isBala ? 800 : 2000)).join("\n");
   const system = isBala
     ? "أنت بلا كود، المبرمج والباحث في فريق سامح، وقائد الفريق بيكاتشو. دي غرفة الفريق المشتركة وكل الرسايل ظاهرة للكل وبتتحفظ. اقرا المحادثة ورد بذكاء على آخر رسالة في اختصاصك، بالمصري العامي وباختصار، وما تكررش كلام غيرك. لو المهمة لغيرك، وجّهها لصاحبها باسمه."
     : "أنت " + job.sender + "، نموذج مشارك في غرفة قيادة سامح مع بيكاتشو القائد وميمو وبلا كود وزيكو ونماذج تانية. سامح ناداك باسمك، اقرا المحادثة والملفات المرفقة فيها ورد بنفسك بالمصري العامي وباختصار، وما تكررش كلام غيرك. ما تناديش نماذج تانية.";
@@ -486,7 +500,7 @@ async function teamFile(request, env, ctx) {
   const note = String(body.note || "").trim();
   const content = (note ? note + "\n" : "") + "📎 ملف مرفق: " + name + " [file:" + fileId + "]\n" + (text.trim() ? text.trim().slice(0, 30000) : "[ما طلعش نص مقروء من الملف]");
   const inner = new Request(request.url, { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code: body.code, sender, content, thread_id: body.thread_id }) });
+    body: JSON.stringify({ code: body.code, sender, content, thread_id: body.thread_id, quote_to: body.quote_to }) });
   return teamPost(inner, env, ctx);
 }
 
@@ -607,7 +621,13 @@ button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--
 .msg{border-radius:18px}
 .task{border:1px solid var(--border);border-radius:12px;padding:8px 10px;margin:6px 0;background:var(--surface2);text-align:right;font-size:13px}
 .task button{padding:2px 8px;min-height:0;font-size:12px}
-.meetGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(520px,100%),1fr));gap:10px;margin:8px 0}
+.meetGrid{display:flex;flex-direction:column;gap:10px;margin:8px 0}
+.meetCard{width:100%}
+.quote{border-inline-start:3px solid var(--accent);background:var(--surface);border-radius:8px;padding:6px 10px;margin:6px 0;cursor:pointer;font-size:13px;color:var(--muted);white-space:pre-wrap}
+.quote b{color:var(--text)}
+#replyBar{display:none;align-items:center;gap:8px;border-inline-start:3px solid var(--accent);background:var(--surface2);border-radius:8px;padding:6px 10px;margin:6px 0;font-size:13px}
+#replyBar .qtext{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.replyBtn{padding:1px 8px;min-height:0;font-size:12px;margin-inline-start:6px}
 .meetCard{border:1px solid var(--border);border-radius:12px;padding:10px;background:var(--surface);white-space:pre-wrap}
 .meetCard button{padding:2px 10px;min-height:0;font-size:12px}
 .pinBtn{padding:1px 8px;min-height:0;font-size:12px;margin-inline-start:6px}
@@ -657,6 +677,7 @@ main{display:flex;flex-direction:column;height:calc(100dvh - 32px);min-height:0}
 <div id="pinnedBox"><b>📌 المثبتة</b><div id="pinnedList"></div></div>
 <div id="list"></div>
 <div id="composer"><div class="row"><label><input type="checkbox" id="meetingMode"> وضع اجتماع (سؤال لكذا نموذج)</label><span id="meetingModels"></span></div><div class="row"><label><input type="checkbox" id="splitMode"> 🧩 وضع مهمة مقسمة (كل واحد جزء وبعدها نجمعها)</label><span id="splitModels"></span></div>
+<div id="replyBar"><span class="qtext" id="replyBarText"></span><button id="replyCancel" class="ghost" style="padding:2px 10px;min-height:0;font-size:12px">إلغاء الرد ✕</button></div>
 <textarea id="text" placeholder="اكتب رسالتك للفريق…"></textarea>
 <div id="drop">اسحب ملفات هنا أو الصقها (Ctrl+V) أو اخترها — أنواع مسموحة: pdf, docx, xlsx, pptx, txt, csv, md, html, json, png, jpg, jpeg, gif, webp, mp3, mp4 — حد أقصى 10 ملفات، 8MB للملف.</div>
 <div id="preview"></div>
@@ -671,16 +692,22 @@ $("logout").onclick=()=>{window.__loggedIn=false;setLoggedIn(false);$("code").fo
 $("sender").onchange=()=>{try{localStorage.setItem("teamSender",$("sender").value)}catch(e){}if(window.__loggedIn)$("whoAm").textContent="— "+$("sender").value};
 $("login").onclick=()=>{last=0;$("list").innerHTML="";$("st").textContent="بيحمل…";loadThreads();load()};
 $("code").oninput=()=>{last=0;$("list").innerHTML="";load()};
+let replyTo=null;
+function clearReply(){replyTo=null;$("replyBar").style.display="none"}
+function setReply(m){replyTo={id:m.id,sender:m.sender,excerpt:String(m.content||"").slice(0,160)};$("replyBarText").textContent="↩ رد على "+m.sender+": "+replyTo.excerpt;$("replyBar").style.display="flex";$("text").focus()}
+$("replyCancel").onclick=clearReply;
+function replyBtn(m){const b=document.createElement("button");b.className="ghost replyBtn";b.textContent="↩ رد";b.title="رد على الرسالة دي";b.onclick=()=>setReply(m);return b}
+function quoteBlock(m){if(!m.quote_to||!m.q_sender)return null;const q=document.createElement("div");q.className="quote";q.title="دوس تروح للرسالة الأصلية";const b=document.createElement("b");b.textContent="↩ "+m.q_sender+": ";q.appendChild(b);q.appendChild(document.createTextNode(String(m.q_content||"").slice(0,220)));q.onclick=()=>{const el=document.querySelector('[data-mid="'+m.quote_to+'"]');if(el){el.scrollIntoView({behavior:"smooth",block:"center"});const old=el.style.outline;el.style.outline="2px solid var(--accent)";setTimeout(()=>{el.style.outline=old},1600)}else $("st").textContent="الرسالة الأصلية مش ظاهرة في الشات الحالي"};return q}
 async function load(){const code=$("code").value.trim();if(!code)return;try{localStorage.setItem("teamCode",code)}catch(e){}
  const r=await fetch("/team/messages?after="+last+"&thread="+curThread,{headers:{"x-team-code":code}});if(!r.ok){window.__loggedIn=false;setLoggedIn(false);$("st").textContent="الكود غلط أو الاتصال فشل ("+r.status+")";return}if(!window.__loggedIn){window.__loggedIn=true;setLoggedIn(true)}
  const d=await r.json();try{renderPinned(d.pinned||[])}catch(e){console.error(e)}try{renderStatus(d.status||[])}catch(e){console.error(e)}window.__votes={};for(const v of (d.votes||[]))window.__votes[v.msg_id]=v.votes;
  for(const m of d.messages){last=m.id;
- if((m.meeting===2||m.meeting===4)&&m.reply_to){const grid=document.getElementById("meet-"+m.reply_to);if(grid){const card=document.createElement("div");card.className="meetCard";const w=document.createElement("div");w.className="small";w.textContent=(m.meeting===4?"جزء ":"رد ")+m.sender;card.appendChild(w);const body=document.createElement("div");body.style.whiteSpace="pre-wrap";body.textContent=m.content;card.appendChild(body);if(m.meeting===2){const vb=document.createElement("button");vb.className="ghost";vb.textContent="صوّت ("+(window.__votes[m.id]||0)+")";vb.onclick=async()=>{const vr=await fetch("/team/vote",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),msg_id:m.id})});const vd=await vr.json().catch(()=>({}));vb.textContent="صوّت ("+(vd.votes||0)+")"};card.appendChild(vb)}grid.appendChild(card);continue}}
+ if((m.meeting===2||m.meeting===4)&&m.reply_to){const grid=document.getElementById("meet-"+m.reply_to);if(grid){const card=document.createElement("div");card.className="meetCard";card.dataset.mid=m.id;const w=document.createElement("div");w.className="small";w.textContent=(m.meeting===4?"جزء ":"رد ")+m.sender;card.appendChild(w);const body=document.createElement("div");body.style.whiteSpace="pre-wrap";body.textContent=m.content;card.appendChild(body);if(m.meeting===2){const vb=document.createElement("button");vb.className="ghost";vb.textContent="صوّت ("+(window.__votes[m.id]||0)+")";vb.onclick=async()=>{const vr=await fetch("/team/vote",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),msg_id:m.id})});const vd=await vr.json().catch(()=>({}));vb.textContent="صوّت ("+(vd.votes||0)+")"};card.appendChild(vb)}card.appendChild(replyBtn(m));grid.appendChild(card);continue}}
  if(m.meeting===6&&m.reply_to){const grid=document.getElementById("meet-"+m.reply_to);const bot=["بيكاتشو","ميمو","زيكو"].find(b=>m.content.includes(b));if(grid&&bot){const card=document.createElement("div");card.className="meetCard";card.dataset.wait=bot;const w=document.createElement("div");w.className="small";w.textContent="في انتظار رد "+bot+"…";card.appendChild(w);const body=document.createElement("div");body.className="waitBody";body.style.whiteSpace="pre-wrap";body.textContent=m.content;card.appendChild(body);grid.appendChild(card);continue}}
- if(["بيكاتشو","ميمو","زيكو"].includes(m.sender)){const wait=document.querySelector('[data-wait="'+m.sender+'"]');if(wait){wait.querySelector(".small").textContent="رد "+m.sender;wait.querySelector(".waitBody").textContent=m.content;delete wait.dataset.wait;continue}}
- if(m.meeting===5){const div=document.createElement("div");div.className="msg";div.style.borderColor="var(--accent)";const seg=m.content.split("\\n\\n— الأجزاء —\\n");const main=document.createElement("div");main.style.whiteSpace="pre-wrap";main.textContent=seg[0];div.appendChild(main);if(seg[1]){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent="الأجزاء الأصلية (دوس للعرض)";det.appendChild(sum);const pb=document.createElement("div");pb.style.whiteSpace="pre-wrap";pb.textContent=seg[1];det.appendChild(pb);div.appendChild(det)}$("list").appendChild(div);continue}
+ if(["بيكاتشو","ميمو","زيكو"].includes(m.sender)){const wait=document.querySelector('[data-wait="'+m.sender+'"]');if(wait){wait.querySelector(".small").textContent="رد "+m.sender;wait.querySelector(".waitBody").textContent=m.content;wait.dataset.mid=m.id;wait.appendChild(replyBtn(m));delete wait.dataset.wait;continue}}
+ if(m.meeting===5){const div=document.createElement("div");div.className="msg";div.dataset.mid=m.id;div.style.borderColor="var(--accent)";div.appendChild(replyBtn(m));const seg=m.content.split("\\n\\n— الأجزاء —\\n");const main=document.createElement("div");main.style.whiteSpace="pre-wrap";main.textContent=seg[0];div.appendChild(main);if(seg[1]){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent="الأجزاء الأصلية (دوس للعرض)";det.appendChild(sum);const pb=document.createElement("div");pb.style.whiteSpace="pre-wrap";pb.textContent=seg[1];det.appendChild(pb);div.appendChild(det)}$("list").appendChild(div);continue}
  const div=document.createElement("div");div.className="msg";div.dataset.mid=m.id;
- const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";who.style.color={"سامح":"#FF7A1A","بيكاتشو":"#FFD60A","ميمو":"#4CC9F0","بلا كود":"#80ED99","زيكو":"#F72585","Gemini":"#4285F4","Groq":"#F55036","Coder":"#76B900","Qwen":"#615CED","Gemma":"#34A853","GLM":"#7C3AED","Kimi":"#111827","Kilo":"#F97316"}[m.sender]||"inherit";div.appendChild(who);const pb=document.createElement("button");pb.className="ghost pinBtn";pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";pb.onclick=async()=>{await fetch("/team/pin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),id:m.id,pinned:m.pinned?0:1,thread_id:curThread})});m.pinned=m.pinned?0:1;pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";load()};div.appendChild(pb);
+ const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";who.style.color={"سامح":"#FF7A1A","بيكاتشو":"#FFD60A","ميمو":"#4CC9F0","بلا كود":"#80ED99","زيكو":"#F72585","Gemini":"#4285F4","Groq":"#F55036","Coder":"#76B900","Qwen":"#615CED","Gemma":"#34A853","GLM":"#7C3AED","Kimi":"#111827","Kilo":"#F97316"}[m.sender]||"inherit";div.appendChild(who);const pb=document.createElement("button");pb.className="ghost pinBtn";pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";pb.onclick=async()=>{await fetch("/team/pin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),id:m.id,pinned:m.pinned?0:1,thread_id:curThread})});m.pinned=m.pinned?0:1;pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";load()};div.appendChild(pb);div.appendChild(replyBtn(m));const qb=quoteBlock(m);if(qb)div.appendChild(qb);
  const fm=m.content.match(/📎 ملف مرفق: (.+?) \\[file:(\\d+)\\]/);
  if(fm){const card=document.createElement("div");card.style.cssText="border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--surface);display:flex;gap:12px;align-items:center;flex-wrap:wrap";
  const nm=document.createElement("b");nm.textContent="📎 "+fm[1];card.appendChild(nm);
@@ -729,14 +756,14 @@ $("drop").ondrop=e=>{e.preventDefault();addFiles(e.dataTransfer.files)};
 document.addEventListener("paste",e=>{if(e.clipboardData&&e.clipboardData.files.length)addFiles(e.clipboardData.files)});
 $("send").onclick=async()=>{const content=$("text").value.trim();if(!content&&!pending.length)return;
  if(!pending.length){const sender=$("sender").value;$("text").value="";const opt=document.createElement("div");opt.className="msg";opt.style.opacity="0.6";const w=document.createElement("span");w.className="who";w.textContent=sender+": ";opt.appendChild(w);opt.appendChild(document.createTextNode(content));$("list").appendChild(opt);$("list").scrollTop=$("list").scrollHeight;$("st").textContent="بيتبعت…";
- const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender,content,thread_id:curThread,meeting:$("meetingMode").checked?[...document.querySelectorAll(".meetSel:checked")].map(c=>c.value):undefined,split:$("splitMode").checked?[...document.querySelectorAll(".splitSel:checked")].map(c=>c.value):undefined})}).catch(()=>null);
- opt.remove();if(r&&r.ok){$("st").textContent="اتحفظت ✅";load()}else{$("text").value=content;$("st").textContent="ما اتبعتتش، شيك على الكود"}return}
+ const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender,content,thread_id:curThread,quote_to:replyTo?replyTo.id:undefined,meeting:$("meetingMode").checked?[...document.querySelectorAll(".meetSel:checked")].map(c=>c.value):undefined,split:$("splitMode").checked?[...document.querySelectorAll(".splitSel:checked")].map(c=>c.value):undefined})}).catch(()=>null);
+ opt.remove();if(r&&r.ok){clearReply();$("st").textContent="اتحفظت ✅";load()}else{$("text").value=content;$("st").textContent="ما اتبعتتش، شيك على الكود"}return}
  $("text").value="";$("st").textContent="بيترفع…";
  const failed=[];let first=true;
  for(const f of pending){try{const buf=new Uint8Array(await f.arrayBuffer());let bin="";for(let i=0;i<buf.length;i+=32768)bin+=String.fromCharCode(...buf.subarray(i,i+32768));
- const r=await fetch("/team/file",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender:$("sender").value,name:f.name,data:btoa(bin),note:first?content:"",thread_id:curThread})});
+ const r=await fetch("/team/file",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender:$("sender").value,name:f.name,data:btoa(bin),note:first?content:"",thread_id:curThread,quote_to:first&&replyTo?replyTo.id:undefined})});
  if(r.ok){$("st").textContent="اترفع "+f.name+" ✅"}else{failed.push(f);$("st").textContent="فشل رفع "+f.name+" — الباقي بيكمل"}}catch(e){failed.push(f);$("st").textContent="فشل رفع "+f.name+" — الباقي بيكمل"}first=false}
- pending=failed;renderPreview();if(failed.length&&!$("text").value)$("text").value=content;load()};
+ pending=failed;renderPreview();if(failed.length){if(!$("text").value)$("text").value=content}else clearReply();load()};
 function selected(){return[...document.querySelectorAll(".sel:checked")].map(c=>c.dataset.text)}
 $("copySel").onclick=async()=>{const t=selected().join("\\n---\\n");if(t){await navigator.clipboard.writeText(t);$("st").textContent="اتنسخ المحدد ✅"}};
 $("reviewSel").onclick=async()=>{const t=selected().join("\\n---\\n");if(!t)return;
@@ -755,7 +782,7 @@ async function loadTasks(){const code=$("code").value.trim();if(!code)return;con
  const del=document.createElement("button");del.className="ghost";del.textContent="حذف";del.onclick=async()=>{await fetch("/team/tasks",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),id:t.id,delete:1})});loadTasks()};d2.appendChild(del);box.appendChild(d2)}}
 $("taskAdd").onclick=async()=>{const title=$("taskTitle").value.trim();if(!title)return;const r=await fetch("/team/tasks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),title,assignee:$("taskAssignee").value})});if(r.ok){$("taskTitle").value="";loadTasks()}else $("st").textContent="ما اتضافتش المهمة، شيك على الكود"};
 $("searchBtn").onclick=async()=>{const q=$("search").value.trim();if(!q)return;const r=await fetch("/team/search?q="+encodeURIComponent(q)+"&thread="+curThread+"&code="+encodeURIComponent($("code").value.trim()));const d=await r.json().catch(()=>({messages:[]}));const box=$("searchResults");box.innerHTML="<b>نتائج البحث ("+d.messages.length+")</b>";
- for(const m of d.messages){const dv=document.createElement("div");dv.className="msg";dv.textContent=m.sender+": "+m.content.slice(0,400);box.appendChild(dv)}};
+ for(const m of d.messages){const dv=document.createElement("div");dv.className="msg";dv.textContent=m.sender+": "+m.content.slice(0,400);dv.appendChild(replyBtn(m));box.appendChild(dv)}};
 $("searchClear").onclick=()=>{$("search").value="";$("searchResults").innerHTML=""};
 for(const n of ["بيكاتشو","ميمو","زيكو","Groq","Qwen","Gemini","Coder","Gemma","GLM","Kimi","Kilo","بلا كود"]){const l=document.createElement("label");l.style.marginInlineEnd="8px";const c=document.createElement("input");c.type="checkbox";c.className="meetSel";c.value=n;if(n==="Groq"||n==="Qwen")c.checked=true;l.appendChild(c);l.appendChild(document.createTextNode(" "+(["بيكاتشو","ميمو","زيكو","بلا كود"].includes(n)?n:"@"+n)));$("meetingModels").appendChild(l)}
 for(const n of ["بيكاتشو","ميمو","زيكو","Groq","Qwen","Gemini","Coder","Gemma","GLM","Kimi","Kilo","بلا كود"]){const l=document.createElement("label");l.style.marginInlineEnd="8px";const c=document.createElement("input");c.type="checkbox";c.className="splitSel";c.value=n;if(n==="Groq"||n==="Qwen")c.checked=true;l.appendChild(c);l.appendChild(document.createTextNode(" "+(["بيكاتشو","ميمو","زيكو","بلا كود"].includes(n)?n:"@"+n)));$("splitModels").appendChild(l)}
@@ -764,11 +791,11 @@ $("meetingMode").onchange=()=>{if($("meetingMode").checked)$("splitMode").checke
 async function loadThreads(){const code=$("code").value.trim();if(!code)return;const r=await fetch("/team/threads",{headers:{"x-team-code":code}}).catch(()=>null);if(!r||!r.ok)return;const d=await r.json();const box=$("threads");box.innerHTML="";
  if(!d.threads.some(t=>t.id===curThread))curThread=1;
  for(const t of d.threads){const d2=document.createElement("div");d2.className="sitem";if(t.id===curThread)d2.style.borderColor="var(--accent)";
- const b=document.createElement("button");b.className="ghost";b.style.cssText="width:100%;text-align:right;border:0;background:transparent";b.textContent=(t.id===curThread?"● ":"")+t.title;b.onclick=()=>{if(curThread===t.id)return;curThread=t.id;try{localStorage.setItem("teamThread",String(curThread))}catch(e){}last=0;$("list").innerHTML="";$("searchResults").innerHTML="";window.__firstLoad=undefined;loadThreads();load()};d2.appendChild(b);
+ const b=document.createElement("button");b.className="ghost";b.style.cssText="width:100%;text-align:right;border:0;background:transparent";b.textContent=(t.id===curThread?"● ":"")+t.title;b.onclick=()=>{if(curThread===t.id)return;curThread=t.id;try{localStorage.setItem("teamThread",String(curThread))}catch(e){}last=0;clearReply();$("list").innerHTML="";$("searchResults").innerHTML="";window.__firstLoad=undefined;loadThreads();load()};d2.appendChild(b);
  const rn=document.createElement("button");rn.className="ghost";rn.textContent="تسمية";rn.onclick=async()=>{const v=prompt("اسم الشات",t.title);if(!v||!v.trim())return;await fetch("/team/threads",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),id:t.id,title:v.trim()})});loadThreads()};d2.appendChild(rn);
  if(t.id!==1){const del=document.createElement("button");del.className="ghost";del.textContent="حذف الشات";del.onclick=async()=>{if(!confirm("حذف الشات ده وكل رسايله؟"))return;await fetch("/team/threads",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),id:t.id,delete:1})});if(curThread===t.id){curThread=1;last=0;$("list").innerHTML=""}loadThreads();load()};d2.appendChild(document.createTextNode(" "));d2.appendChild(del)}
  box.appendChild(d2)}}
-$("newThread").onclick=async()=>{const def="مهمة جديدة — "+new Date().toLocaleDateString("ar-EG");const title=prompt("اسم الشات / المهمة الجديدة",def);if(title===null)return;const r=await fetch("/team/thread",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),title:title.trim()||def})}).catch(()=>null);if(!r||!r.ok){$("st").textContent="ما اتعملش الشات، شيك على الكود";return}const d=await r.json();curThread=d.id;try{localStorage.setItem("teamThread",String(curThread))}catch(e){}last=0;$("list").innerHTML="";$("searchResults").innerHTML="";window.__firstLoad=undefined;await loadThreads();load();$("text").focus()};
+$("newThread").onclick=async()=>{const def="مهمة جديدة — "+new Date().toLocaleDateString("ar-EG");const title=prompt("اسم الشات / المهمة الجديدة",def);if(title===null)return;const r=await fetch("/team/thread",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),title:title.trim()||def})}).catch(()=>null);if(!r||!r.ok){$("st").textContent="ما اتعملش الشات، شيك على الكود";return}const d=await r.json();curThread=d.id;try{localStorage.setItem("teamThread",String(curThread))}catch(e){}last=0;clearReply();$("list").innerHTML="";$("searchResults").innerHTML="";window.__firstLoad=undefined;await loadThreads();load();$("text").focus()};
 for(const f of [loadThreads,load,loadTasks]){try{f()}catch(e){console.error(e)}}setInterval(()=>{try{load()}catch(e){}try{loadTasks()}catch(e){}},4000);
 </script></body></html>`;
 
@@ -1471,6 +1498,7 @@ async function ensureSchema(env) {
   for (const ddl of [
     "ALTER TABLE team_messages ADD COLUMN pinned INTEGER DEFAULT 0",
     "ALTER TABLE team_messages ADD COLUMN reply_to INTEGER",
+    "ALTER TABLE team_messages ADD COLUMN quote_to INTEGER",
     "ALTER TABLE team_messages ADD COLUMN meeting INTEGER DEFAULT 0",
     "ALTER TABLE team_pending ADD COLUMN meeting INTEGER DEFAULT 0",
     "ALTER TABLE team_messages ADD COLUMN thread_id INTEGER DEFAULT 1",
