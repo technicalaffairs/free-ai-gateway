@@ -577,7 +577,7 @@ button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--
 .msg{border-radius:18px}
 .task{border:1px solid var(--border);border-radius:12px;padding:8px 10px;margin:6px 0;background:var(--surface2);text-align:right;font-size:13px}
 .task button{padding:2px 8px;min-height:0;font-size:12px}
-.meetGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin:8px 0}
+.meetGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(520px,100%),1fr));gap:10px;margin:8px 0}
 .meetCard{border:1px solid var(--border);border-radius:12px;padding:10px;background:var(--surface);white-space:pre-wrap}
 .meetCard button{padding:2px 10px;min-height:0;font-size:12px}
 .pinBtn{padding:1px 8px;min-height:0;font-size:12px;margin-inline-start:6px}
