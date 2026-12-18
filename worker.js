@@ -96,7 +96,7 @@ export default {
       if (url.pathname === "/telegram/webhook" && request.method === "POST") return await telegramWebhook(request, env, ctx);
       if (url.pathname === "/telegram/setup" && request.method === "GET") return await telegramSetup(request, env, url);
       if (url.pathname === "/team" && request.method === "GET") return html(TEAM_PAGE);
-      if (url.pathname === "/team/messages" && request.method === "GET") return await teamList(request, env, url);
+      if (url.pathname === "/team/messages" && request.method === "GET") return await teamList(request, env, url, ctx);
       if (url.pathname === "/team/message" && request.method === "POST") return await teamPost(request, env, ctx);
       if (url.pathname === "/team/file" && request.method === "POST") return await teamFile(request, env, ctx);
       if (url.pathname.startsWith("/team/download/") && request.method === "GET") return await teamDownload(request, env, url);
@@ -148,6 +148,10 @@ const TEAM_ROLES = {
   "Groq": "نموذج مشارك — ناديه بـ @Groq",
   "Coder": "نموذج برمجة مشارك — ناديه بـ @Coder",
   "Qwen": "نموذج مشارك — ناديه بـ @Qwen",
+  "Gemma": "نموذج مشارك — ناديه بـ @Gemma",
+  "GLM": "نموذج مشارك — ناديه بـ @GLM",
+  "Kimi": "نموذج مشارك — ناديه بـ @Kimi",
+  "Kilo": "نموذج مشارك — ناديه بـ @Kilo",
 };
 // Gateway models as independent room members: reply only when سامح/بيكاتشو mention them.
 const TEAM_MODELS = [
@@ -155,6 +159,10 @@ const TEAM_MODELS = [
   { sender: "Groq", provider: "groq", mention: /@groq|جروك|\bgroq\b/i },
   { sender: "Coder", provider: "or-coder", mention: /@coder|كودر|\bcoder\b/i },
   { sender: "Qwen", provider: "groq-qwen", mention: /@qwen|كوين|\bqwen\b/i },
+  { sender: "Gemma", provider: "gemma", mention: /@gemma|جيما|\bgemma\b/i },
+  { sender: "GLM", provider: "or-glm", mention: /@glm|\bglm\b/i },
+  { sender: "Kimi", provider: "cf-kimi", mention: /@kimi|كيمي|\bkimi\b/i },
+  { sender: "Kilo", provider: "kilo", mention: /@kilo|\bkilo\b/i },
 ];
 async function teamAuthed(request, body) {
   const code = request.headers.get("x-team-code") || (body && body.code) || "";
@@ -163,9 +171,10 @@ async function teamAuthed(request, body) {
   const hex = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
   return hex === TEAM_CODE_HASH;
 }
-async function teamList(request, env, url) {
+async function teamList(request, env, url, ctx) {
   if (!(await teamAuthed(request, null))) return json({ error: "bad team code" }, 401);
   await ensureSchema(env);
+  if (ctx && ctx.waitUntil) ctx.waitUntil(teamProcessPending(env, ctx, request.url).catch(() => {}));
   const after = Number(url.searchParams.get("after") || 0);
   const { results } = await env.DB.prepare("SELECT id, sender, content, ts FROM team_messages WHERE id > ? ORDER BY id ASC LIMIT 200").bind(after).all();
   return json({ messages: results, roles: TEAM_ROLES });
@@ -179,40 +188,67 @@ async function teamPost(request, env, ctx) {
   await ensureSchema(env);
   const ins = await env.DB.prepare("INSERT INTO team_messages (sender, content, ts) VALUES (?, ?, ?)").bind(sender, content, Date.now()).run();
   const id = ins.meta.last_row_id;
-  // Bala Code answers in the room when Sameh or the leader speaks, unless addressed to another bot only.
+  // Replies run in the background so sending returns instantly. Jobs are
+  // persisted in D1 first: a bare ctx.waitUntil was losing replies because
+  // generation (provider timeouts 12-30s, fallback routes longer) outlived
+  // the ~30s post-response waitUntil window and got killed before the D1
+  // insert. Persisted jobs are re-driven by every /team/messages poll.
   const mentionedModels = (sender === "سامح" || sender === "بيكاتشو") ? TEAM_MODELS.filter(m => m.mention.test(content)) : [];
-  for (const model of mentionedModels) {
-    await (async () => {
-      const { results } = await env.DB.prepare("SELECT sender, content FROM team_messages ORDER BY id DESC LIMIT 12").all();
-      const transcript = results.reverse().map(m => m.sender + ": " + m.content.slice(0, 2000)).join("\n");
-      const inner = new Request(request.url, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session: "team-room-" + id + "-" + model.sender, only: model.provider, messages: [
-          { role: "system", content: "أنت " + model.sender + "، نموذج مشارك في غرفة قيادة سامح مع بيكاتشو القائد وميمو وبلا كود وزيكو ونماذج تانية. سامح ناداك باسمك، اقرا المحادثة والملفات المرفقة فيها ورد بنفسك بالمصري العامي وباختصار، وما تكررش كلام غيرك. ما تناديش نماذج تانية." },
-          { role: "user", content: "محادثة غرفة الفريق:\n" + transcript + "\n\nردك كـ" + model.sender + ":" },
-        ] }) });
-      const res = await chat(inner, env, ctx).catch(() => null);
-      const data = res ? await res.json().catch(() => null) : null;
-      const reply = data && data.choices && data.choices[0] && data.choices[0].message.content;
-      await env.DB.prepare("INSERT INTO team_messages (sender, content, ts) VALUES (?, ?, ?)").bind(model.sender, String(reply || "أنا موجود يا سامح، بس مزودي مشغول دلوقتي. ناديني تاني بعد شوية.").slice(0, 8000), Date.now()).run();
-    })().catch(() => {});
-  }
+  const jobs = mentionedModels.map(m => ({ sender: m.sender, provider: m.provider }));
   const addressedOther = (/ميمو|بيكاتشو|زيكو/.test(content) || mentionedModels.length) && !/بلا\s*كود/.test(content);
   if (sender !== "بلا كود" && !TEAM_MODELS.some(m => m.sender === sender) && (/بلا\s*كود/.test(content) || ((sender === "سامح" || sender === "بيكاتشو") && !addressedOther))) {
-    await (async () => {
-      const { results } = await env.DB.prepare("SELECT sender, content FROM team_messages ORDER BY id DESC LIMIT 12").all();
-      const transcript = results.reverse().map(m => m.sender + ": " + m.content.slice(0, 800)).join("\n");
-      const inner = new Request(request.url, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session: "team-room-" + id, messages: [
-          { role: "system", content: "أنت بلا كود، المبرمج والباحث في فريق سامح، وقائد الفريق بيكاتشو. دي غرفة الفريق المشتركة وكل الرسايل ظاهرة للكل وبتتحفظ. اقرا المحادثة ورد بذكاء على آخر رسالة في اختصاصك، بالمصري العامي وباختصار، وما تكررش كلام غيرك. لو المهمة لغيرك، وجّهها لصاحبها باسمه." },
-          { role: "user", content: "محادثة غرفة الفريق:\n" + transcript + "\n\nردك كبوت بلا كود:" },
-        ] }) });
-      const res = await chat(inner, env, ctx).catch(() => null);
-      const data = res ? await res.json().catch(() => null) : null;
-      const reply = data && data.choices && data.choices[0] && data.choices[0].message.content;
-      await env.DB.prepare("INSERT INTO team_messages (sender, content, ts) VALUES (?, ?, ?)").bind("بلا كود", String(reply || "أنا موجود يا سامح، بس النماذج مشغولة دلوقتي. ابعت تاني بعد شوية وأرد عليك.").slice(0, 8000), Date.now()).run();
-    })().catch(() => {});
+    jobs.push({ sender: "بلا كود", provider: "" });
   }
+  for (const j of jobs) {
+    await env.DB.prepare("INSERT INTO team_pending (msg_id, sender, provider, status, ts) VALUES (?, ?, ?, 'pending', ?)").bind(id, j.sender, j.provider, Date.now()).run();
+  }
+  if (jobs.length && ctx && ctx.waitUntil) ctx.waitUntil(teamProcessPending(env, ctx, request.url).catch(() => {}));
   return json({ ok: true, id });
+}
+
+// Claim and run persisted reply jobs. A job claimed >45s ago with no reply
+// (waitUntil window cut) is reclaimed by a later poll, so replies land even
+// when generation is slow; the 25s race guarantees a fallback reply inside
+// one window instead of silence.
+async function teamProcessPending(env, ctx, requestUrl) {
+  await ensureSchema(env);
+  const { results } = await env.DB.prepare(
+    "SELECT id, msg_id, sender, provider FROM team_pending WHERE status = 'pending' OR (status = 'running' AND ts < ?) ORDER BY id ASC LIMIT 4"
+  ).bind(Date.now() - 45000).all();
+  await Promise.all(results.map(async job => {
+    const claim = await env.DB.prepare("UPDATE team_pending SET status = 'running', ts = ? WHERE id = ? AND (status = 'pending' OR ts < ?)").bind(Date.now(), job.id, Date.now() - 45000).run();
+    if (!claim.meta.changes) return;
+    try {
+      const reply = await teamGenerateReply(env, ctx, requestUrl, job);
+      await env.DB.prepare("INSERT INTO team_messages (sender, content, ts) VALUES (?, ?, ?)").bind(job.sender, reply, Date.now()).run();
+      await env.DB.prepare("DELETE FROM team_pending WHERE id = ?").bind(job.id).run();
+    } catch (e) {
+      await env.DB.prepare("UPDATE team_pending SET status = 'pending', ts = ? WHERE id = ?").bind(Date.now(), job.id).run();
+    }
+  }));
+}
+async function teamGenerateReply(env, ctx, requestUrl, job) {
+  const isBala = job.sender === "بلا كود";
+  const { results } = await env.DB.prepare("SELECT sender, content FROM team_messages ORDER BY id DESC LIMIT 12").all();
+  const transcript = results.reverse().map(m => m.sender + ": " + m.content.slice(0, isBala ? 800 : 2000)).join("\n");
+  const system = isBala
+    ? "أنت بلا كود، المبرمج والباحث في فريق سامح، وقائد الفريق بيكاتشو. دي غرفة الفريق المشتركة وكل الرسايل ظاهرة للكل وبتتحفظ. اقرا المحادثة ورد بذكاء على آخر رسالة في اختصاصك، بالمصري العامي وباختصار، وما تكررش كلام غيرك. لو المهمة لغيرك، وجّهها لصاحبها باسمه."
+    : "أنت " + job.sender + "، نموذج مشارك في غرفة قيادة سامح مع بيكاتشو القائد وميمو وبلا كود وزيكو ونماذج تانية. سامح ناداك باسمك، اقرا المحادثة والملفات المرفقة فيها ورد بنفسك بالمصري العامي وباختصار، وما تكررش كلام غيرك. ما تناديش نماذج تانية.";
+  const payload = { session: "team-room-" + job.msg_id + (isBala ? "" : "-" + job.sender), messages: [
+    { role: "system", content: system },
+    { role: "user", content: "محادثة غرفة الفريق:\n" + transcript + "\n\nردك كـ" + (isBala ? "بوت بلا كود" : job.sender) + ":" },
+  ] };
+  if (job.provider) payload.only = job.provider;
+  const inner = new Request(requestUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  const gen = (async () => {
+    const res = await chat(inner, env, ctx).catch(() => null);
+    const data = res ? await res.json().catch(() => null) : null;
+    return data && data.choices && data.choices[0] && data.choices[0].message.content;
+  })();
+  const reply = await Promise.race([gen, new Promise(r => setTimeout(() => r(null), 25000))]);
+  return String(reply || (isBala
+    ? "أنا موجود يا سامح، بس النماذج مشغولة دلوقتي. ابعت تاني بعد شوية وأرد عليك."
+    : "أنا موجود يا سامح، بس مزودي مشغول دلوقتي. ناديني تاني بعد شوية.")).slice(0, 8000);
 }
 
 async function teamFile(request, env, ctx) {
@@ -337,7 +373,7 @@ $("code").oninput=()=>{last=0;$("list").innerHTML="";load()};
 async function load(){const code=$("code").value.trim();if(!code)return;try{localStorage.setItem("teamCode",code)}catch(e){}
  const r=await fetch("/team/messages?after="+last,{headers:{"x-team-code":code}});if(!r.ok){$("st").textContent="الكود غلط أو الاتصال فشل ("+r.status+")";return}
  const d=await r.json();for(const m of d.messages){last=m.id;const div=document.createElement("div");div.className="msg";
- const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";who.style.color={"سامح":"#FF7A1A","بيكاتشو":"#FFD60A","ميمو":"#4CC9F0","بلا كود":"#80ED99","زيكو":"#F72585","Gemini":"#4285F4","Groq":"#F55036","Coder":"#76B900","Qwen":"#615CED"}[m.sender]||"inherit";div.appendChild(who);
+ const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";who.style.color={"سامح":"#FF7A1A","بيكاتشو":"#FFD60A","ميمو":"#4CC9F0","بلا كود":"#80ED99","زيكو":"#F72585","Gemini":"#4285F4","Groq":"#F55036","Coder":"#76B900","Qwen":"#615CED","Gemma":"#34A853","GLM":"#7C3AED","Kimi":"#111827","Kilo":"#F97316"}[m.sender]||"inherit";div.appendChild(who);
  const fm=m.content.match(/📎 ملف مرفق: (.+?) \[file:(\d+)\]/);
  if(fm){const card=document.createElement("div");card.style.cssText="border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--surface);display:flex;gap:12px;align-items:center;flex-wrap:wrap";
  const nm=document.createElement("b");nm.textContent="📎 "+fm[1];card.appendChild(nm);
@@ -361,7 +397,7 @@ if(!nd.children.length)nd.innerHTML="<span class=small>كله متظبط، مف�
 $("addModel").onclick=()=>{const name=prompt("اسم النموذج أو المنصة");if(!name)return;const url=prompt("الرابط");if(!url)return;const m=customModels();m.push({name:name.trim(),url:url.trim()});try{localStorage.setItem("customModels",JSON.stringify(m))}catch(e){}renderSidebar()};
 $("sideToggle").onclick=()=>{$("sidebar").classList.toggle("open")};$("profToggle").onclick=()=>{$("profile").classList.toggle("open")};
 function platLinks(){try{return JSON.parse(localStorage.getItem("platLinks"))||{}}catch(e){return{}}}
-const ROOM_MEMBERS=[["بيكاتشو","قائد الفريق · يوتيوب وحسابات","#FFD60A","ب",null],["ميمو","فيسبوك وإنستجرام وسوشيال","#4CC9F0","م",null],["زيكو","مساعدة ومراجعة","#F72585","ز",null],["بلا كود","برمجة وبحث ومراجعة","#80ED99","ب","بلا كود"],["@Gemini","Gemini 4 Hydrogen · Google","#4285F4","G","Gemini"],["@Groq","GPT-OSS 120B · Groq","#F55036","G","Groq"],["@Coder","Nemotron Ultra · برمجة","#76B900","C","Coder"],["@Qwen","Qwen3.8 27B · Groq","#615CED","Q","Qwen"]];
+const ROOM_MEMBERS=[["بيكاتشو","قائد الفريق · يوتيوب وحسابات","#FFD60A","ب",null],["ميمو","فيسبوك وإنستجرام وسوشيال","#4CC9F0","م",null],["زيكو","مساعدة ومراجعة","#F72585","ز",null],["بلا كود","برمجة وبحث ومراجعة","#80ED99","ب","بلا كود"],["@Gemini","Gemini 4 Hydrogen · Google","#4285F4","G","Gemini"],["@Groq","GPT-OSS 120B · Groq","#F55036","G","Groq"],["@Coder","Nemotron Ultra · برمجة","#76B900","C","Coder"],["@Qwen","Qwen3.8 27B · Groq","#615CED","Q","Qwen"],["@Gemma","Gemma 4 31B · Google","#34A853","G","Gemma"],["@GLM","GLM-5.3 · OpenRouter","#7C3AED","G","GLM"],["@Kimi","Kimi K2.6 · Cloudflare","#111827","K","Kimi"],["@Kilo","Kilo Gateway · مجاني","#F97316","K","Kilo"]];
 for(const [name,role,color,initial,tag] of ROOM_MEMBERS){const b=document.createElement("button");b.className="roomMember";b.title=tag?("نادي "+name):name;const av=document.createElement("span");av.className="ava";av.style.background=color;av.textContent=initial;b.appendChild(av);const meta=document.createElement("span");meta.className="meta";const nm=document.createElement("b");const dot=document.createElement("span");dot.className="dot";nm.appendChild(dot);nm.appendChild(document.createTextNode(name));meta.appendChild(nm);const rl=document.createElement("span");rl.className="small";rl.textContent=role;meta.appendChild(rl);b.appendChild(meta);if(tag)b.onclick=()=>{const t=$("text");const mention=tag==="بلا كود"?"بلا كود ":"@"+tag+" ";t.value=(t.value.trim()?t.value.trim()+" ":"")+mention;t.focus()};$("roomMembers").appendChild(b)}
 renderSidebar();
 $("copyQ").onclick=async()=>{const t=$("text").value.trim();if(!t){$("st").textContent="اكتب السؤال الأول";return}await navigator.clipboard.writeText(t);$("st").textContent="اتنسخ السؤال، الصقه في أي منصة ✅"};
@@ -378,13 +414,15 @@ $("drop").ondragover=e=>{e.preventDefault()};
 $("drop").ondrop=e=>{e.preventDefault();addFiles(e.dataTransfer.files)};
 document.addEventListener("paste",e=>{if(e.clipboardData&&e.clipboardData.files.length)addFiles(e.clipboardData.files)});
 $("send").onclick=async()=>{const content=$("text").value.trim();if(!content&&!pending.length)return;
- if(!pending.length){const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender:$("sender").value,content})});
- if(r.ok){$("text").value="";$("st").textContent="اتحفظت ✅";load()}else $("st").textContent="ما اتبعتتش، شيك على الكود";return}
+ if(!pending.length){const sender=$("sender").value;$("text").value="";const opt=document.createElement("div");opt.className="msg";opt.style.opacity="0.6";const w=document.createElement("span");w.className="who";w.textContent=sender+": ";opt.appendChild(w);opt.appendChild(document.createTextNode(content));$("list").appendChild(opt);window.scrollTo(0,document.body.scrollHeight);$("st").textContent="بيتبعت…";
+ const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender,content})}).catch(()=>null);
+ opt.remove();if(r&&r.ok){$("st").textContent="اتحفظت ✅";load()}else{$("text").value=content;$("st").textContent="ما اتبعتتش، شيك على الكود"}return}
+ $("text").value="";$("st").textContent="بيترفع…";
  const failed=[];let first=true;
  for(const f of pending){try{const buf=new Uint8Array(await f.arrayBuffer());let bin="";for(let i=0;i<buf.length;i+=32768)bin+=String.fromCharCode(...buf.subarray(i,i+32768));
  const r=await fetch("/team/file",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender:$("sender").value,name:f.name,data:btoa(bin),note:first?content:""})});
  if(r.ok){$("st").textContent="اترفع "+f.name+" ✅"}else{failed.push(f);$("st").textContent="فشل رفع "+f.name+" — الباقي بيكمل"}}catch(e){failed.push(f);$("st").textContent="فشل رفع "+f.name+" — الباقي بيكمل"}first=false}
- pending=failed;renderPreview();if(!failed.length)$("text").value="";load()};
+ pending=failed;renderPreview();if(failed.length&&!$("text").value)$("text").value=content;load()};
 function selected(){return[...document.querySelectorAll(".sel:checked")].map(c=>c.dataset.text)}
 $("copySel").onclick=async()=>{const t=selected().join("\\n---\\n");if(t){await navigator.clipboard.writeText(t);$("st").textContent="اتنسخ المحدد ✅"}};
 $("reviewSel").onclick=async()=>{const t=selected().join("\\n---\\n");if(!t)return;
@@ -1081,6 +1119,7 @@ async function ensureSchema(env) {
     env.DB.prepare("CREATE INDEX IF NOT EXISTS blobs_project ON blobs (project)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS team_files (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, data TEXT, ts INTEGER)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS team_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, content TEXT, ts INTEGER)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS team_pending (id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, sender TEXT, provider TEXT, status TEXT, ts INTEGER)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS media (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT, mid INTEGER, key TEXT, type TEXT, ts INTEGER)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS media_mid ON media (mid)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS media_project ON media (project)"),
