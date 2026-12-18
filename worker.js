@@ -248,7 +248,7 @@ async function teamDownload(request, env, url) {
   const bytes = Uint8Array.from(atob(row.data), c => c.charCodeAt(0));
   return new Response(bytes, { headers: { "Content-Type": "application/octet-stream", "Content-Disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(row.name) } });
 }
-const TEAM_PAGE = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>غرفة الفريق — بلا كود</title>
+const TEAM_PAGE = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>غرفة قيادة سامح — بلا كود</title>
 <style>
 :root{--bg:#0A1228;--surface:#0F1B3D;--surface2:#142348;--border:#22336A;--text:#F5F6FA;--muted:#A8B4D8;--accent:#FF7A1A;--on-accent:#1A1206}
 body.light{--bg:#F6F7FB;--surface:#FFFFFF;--surface2:#EEF1F8;--border:#D8DEEC;--text:#10182E;--muted:#4A5672;--accent:#E85D04;--on-accent:#FFFFFF}
@@ -278,8 +278,8 @@ button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--
 #rail{position:fixed;right:0;top:0;bottom:0;width:52px;background:var(--surface);border-left:1px solid var(--border);display:flex;flex-direction:column;align-items:center;padding:14px 0;gap:18px;z-index:25}
 #rail span{width:34px;height:34px;border:1px solid var(--border);border-radius:50%;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:15px;background:var(--surface2)}
 #rail span.on{color:var(--accent);border-color:var(--accent)}
-#sidebar{position:fixed;right:52px;top:0;bottom:0;width:290px;background:var(--surface);border-left:1px solid var(--border);padding:16px 14px;overflow:auto;z-index:20}
-#sidebar h2{font-size:14px;margin:18px 0 8px;color:var(--text)}
+#sidebar{position:fixed;left:0;top:0;bottom:0;width:300px;background:var(--surface);border-right:1px solid var(--border);padding:16px 14px;overflow:auto;z-index:20}
+#sidebar h2,#profile h2{font-size:14px;margin:18px 0 8px;color:var(--text)}
 #sidebar h2:first-child{margin-top:0}
 .sitem{border:1px solid var(--border);border-radius:12px;padding:8px 10px;margin:6px 0;background:var(--surface2)}
 .sitem b{display:block;font-size:13px;word-break:break-word}
@@ -292,17 +292,17 @@ button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--
 .roomMember .meta{flex:1;min-width:0}
 .roomMember b{display:block;font-size:13px}
 .roomMember .small{display:block}
-#profile{position:fixed;left:0;top:0;bottom:0;width:240px;background:var(--surface);border-right:1px solid var(--border);padding:28px 18px;overflow:auto;z-index:20;text-align:center}
+#profile{position:fixed;right:52px;top:0;bottom:0;width:260px;background:var(--surface);border-left:1px solid var(--border);padding:20px 16px;overflow:auto;z-index:20;text-align:center}
 #profile .avatar{width:96px;height:96px;border-radius:50%;margin:0 auto 10px;background:var(--surface2);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:34px;color:var(--accent);font-weight:800}
 #profile .member{text-align:right;border:1px solid var(--border);border-radius:12px;padding:8px 10px;margin:6px 0;background:var(--surface2);font-size:13px}
 #sideToggle,#profToggle{display:none;position:fixed;top:10px;z-index:30}
-#sideToggle{right:10px}#profToggle{left:10px}
+#sideToggle{left:10px}#profToggle{right:10px}
 .msg{border-radius:18px}
-@media(min-width:1101px){body{padding-left:256px;padding-right:358px}}
-@media(max-width:1100px) and (min-width:821px){#profile{display:none}body{padding-right:358px}}
-@media(max-width:820px){#sidebar{right:0;transform:translateX(105%);transition:transform .2s}#sidebar.open{transform:none}#rail{display:none}#profile{transform:translateX(-105%);transition:transform .2s}#profile.open{transform:none}#sideToggle,#profToggle{display:block}body{padding-top:56px}}
+@media(min-width:1101px){body{padding-left:316px;padding-right:328px}}
+@media(max-width:1100px) and (min-width:821px){#profile,#rail{display:none}body{padding-left:316px}}
+@media(max-width:820px){#sidebar{transform:translateX(-105%);transition:transform .2s}#sidebar.open{transform:none}#rail{display:none}#profile{right:0;transform:translateX(105%);transition:transform .2s}#profile.open{transform:none}#sideToggle,#profToggle{display:block}body{padding-top:56px}}
 </style></head>
-<body><button id="sideToggle" class="ghost">الإعدادات</button><button id="profToggle" class="ghost">الفريق</button>
+<body><button id="sideToggle" class="ghost">النماذج</button><button id="profToggle" class="ghost">الإعدادات</button>
 <nav id="rail" aria-label="شريط الإعدادات"><span class="on" title="الشات">◐</span><span title="النماذج">◎</span><span title="المنصات">▦</span><span title="السوشيال">✓</span><span title="الإعدادات">⚙</span></nav>
 <aside id="sidebar">
 <h2>نماذج موجودة في الغرفة</h2><div class="small">دول الأعضاء المشاركين في الشات فعلًا — دوس على النموذج تناديه بـ @Tag</div><div id="roomMembers"></div>
@@ -310,22 +310,17 @@ button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--
 <h2>منصات خارجية</h2><div id="sideExternal"></div>
 <h2>محتاج تضيفها</h2><div id="sideNeeded"></div>
 <div class="row"><button id="addModel" class="ghost">إضافة نموذج</button></div>
-<h2>المنصات</h2><div class="bar" id="platforms"></div>
 <div class="row"><button id="copyQ" class="ghost">انسخ السؤال للكل</button></div>
 <div class="small">المنصات الخارجية لا ترد تلقائيًا داخل الغرفة (لا يوجد API مجاني)؛ الرد التلقائي من الفريق وبلا كود فقط. دوس «تعديل» لضبط رابط حسابك مرة واحدة.</div>
-<h2>حالة السوشيال والجروبات</h2><div class="bar" id="social"></div>
-<div class="row"><button id="addSocial" class="ghost">أضف بطاقة حالة</button><span class="small">تحديث يدوي: الاسم، الرابط، الحالة، التاريخ، الخطوة الجاية.</span></div>
-<h2>الإعدادات</h2>
-<div class="row"><button id="theme" class="ghost">نهاري / ليلي</button></div>
-<div class="small">أدوار الفريق: بيكاتشو القائد (يوتيوب وحسابات) · ميمو (فيسبوك/إنستجرام) · بلا كود (برمجة/بحث) · زيكو (مساعدة/مراجعة)</div>
 </aside>
 <aside id="profile"><div class="avatar">ب</div><h1>بيكاتشو</h1><div class="small"><span class="dot"></span>متصل — قائد الفريق</div>
-<h2 style="font-size:14px;text-align:right;margin:22px 0 8px">أعضاء الفريق</h2>
-<div class="member"><b>سامح</b><br><span class="small">صاحب الغرفة</span></div>
-<div class="member"><b>بيكاتشو</b><br><span class="small">قائد · يوتيوب وحسابات</span></div>
-<div class="member"><b>ميمو</b><br><span class="small">فيسبوك وإنستجرام وسوشيال</span></div>
-<div class="member"><b>بلا كود</b><br><span class="small">برمجة وبحث ومراجعة</span></div>
-<div class="member"><b>زيكو</b><br><span class="small">مساعدة ومراجعة</span></div>
+<h2 style="text-align:right">الإعدادات</h2>
+<div class="row"><button id="theme" class="ghost">نهاري / ليلي</button></div>
+<h2 style="text-align:right">حالة السوشيال والجروبات</h2><div class="bar" id="social"></div>
+<div class="row"><button id="addSocial" class="ghost">أضف بطاقة حالة</button></div>
+<div class="small" style="text-align:right">تحديث يدوي من ميمو: الاسم، الرابط، الحالة، التاريخ، الخطوة الجاية.</div>
+<h2 style="text-align:right">أدوار الفريق</h2>
+<div class="small" style="text-align:right">بيكاتشو القائد (يوتيوب وحسابات) · ميمو (فيسبوك/إنستجرام) · بلا كود (برمجة/بحث) · زيكو (مساعدة/مراجعة)</div>
 </aside>
 <main><h1>غرفة قيادة سامح</h1><div class="sub">بيكاتشو القائد (يوتيوب وحسابات) · ميمو (فيسبوك/إنستجرام) · بلا كود (برمجة/بحث) · زيكو (مساعدة/مراجعة)</div>
 <div class="row"><input id="code" placeholder="كود الفريق" size="18"><button id="login">دخول وتحميل الشات</button><select id="sender"><option>سامح</option><option>بيكاتشو</option><option>ميمو</option><option>بلا كود</option><option>زيكو</option></select></div>
@@ -357,7 +352,7 @@ const PLAT=[["Muse AI","https://claude.ai"],["بلا كود","/"],["Instinct","#
 
 const ONLINE=[["gemini-4-hydrogen","Google Gemini"],["openai/gpt-oss-120b","Groq"],["qwen/qwen3.8-27b","Groq"],["gemini-3.6-flash","Google Gemini"],["gemini-3.1-flash-lite","Google Gemini"],["gemma-4-31b-it","Google Gemma"],["openai/gpt-oss-20b","Groq"],["@cf/google/gemma-4-26b-a4b-it","Cloudflare"],["kilo-auto/free","Kilo"],["google/gemma-4-31b-it:free","OpenRouter"],["z-ai/glm-5.3:free","OpenRouter"],["@cf/moonshotai/kimi-k2.6","Cloudflare"],["nvidia/nemotron-3-ultra-550b-a55b:free","OpenRouter"],["@cf/qwen/qwen2.5-coder-32b-instruct","Cloudflare"],["gemini-3.8-flash","Google Gemini"],["nvidia/nemotron-3.5-super-vl:free","OpenRouter"]];
 function customModels(){try{return JSON.parse(localStorage.getItem("customModels"))||[]}catch(e){return[]}}
-function sideItem(name,sub,url,editName,delIdx){const d=document.createElement("div");d.className="sitem";const b=document.createElement("b");b.textContent=name;d.appendChild(b);if(sub){const sm=document.createElement("span");sm.className="small";sm.textContent=sub;d.appendChild(sm)}if(url&&url!=="#"){const a=document.createElement("a");a.textContent="افتح في تبويب جديد";a.href=url;a.target="_blank";a.rel="noopener";d.appendChild(a)}if(editName){const e=document.createElement("button");e.className="ghost";e.textContent="تعديل الرابط";e.onclick=()=>{const v=prompt("رابط "+editName,url==="#"?"":url);if(v!==null){const m=platLinks();m[editName]=v.trim()||"#";try{localStorage.setItem("platLinks",JSON.stringify(m))}catch(x){}renderPlat()}};d.appendChild(document.createTextNode(" "));d.appendChild(e)}if(delIdx!==undefined){const del=document.createElement("button");del.className="ghost";del.textContent="حذف";del.onclick=()=>{const m=customModels();m.splice(delIdx,1);try{localStorage.setItem("customModels",JSON.stringify(m))}catch(x){}renderSidebar()};d.appendChild(document.createTextNode(" "));d.appendChild(del)}return d}
+function sideItem(name,sub,url,editName,delIdx){const d=document.createElement("div");d.className="sitem";const b=document.createElement("b");b.textContent=name;d.appendChild(b);if(sub){const sm=document.createElement("span");sm.className="small";sm.textContent=sub;d.appendChild(sm)}if(url&&url!=="#"){const a=document.createElement("a");a.textContent="افتح في تبويب جديد";a.href=url;a.target="_blank";a.rel="noopener";d.appendChild(a)}if(editName){const e=document.createElement("button");e.className="ghost";e.textContent="تعديل الرابط";e.onclick=()=>{const v=prompt("رابط "+editName,url==="#"?"":url);if(v!==null){const m=platLinks();m[editName]=v.trim()||"#";try{localStorage.setItem("platLinks",JSON.stringify(m))}catch(x){}renderSidebar()}};d.appendChild(document.createTextNode(" "));d.appendChild(e)}if(delIdx!==undefined){const del=document.createElement("button");del.className="ghost";del.textContent="حذف";del.onclick=()=>{const m=customModels();m.splice(delIdx,1);try{localStorage.setItem("customModels",JSON.stringify(m))}catch(x){}renderSidebar()};d.appendChild(document.createTextNode(" "));d.appendChild(del)}return d}
 function renderSidebar(){const on=$("sideOnline");if(!on)return;on.innerHTML="";for(const [name,prov] of ONLINE){const d=sideItem(name,prov,null);const dot=document.createElement("span");dot.className="dot";d.querySelector("b").prepend(dot);on.appendChild(d)}
 const saved=platLinks();const ex=$("sideExternal");ex.innerHTML="";const nd=$("sideNeeded");nd.innerHTML="";
 for(const [name,def] of PLAT){if(name==="بلا كود")continue;const url=saved[name]||def;ex.appendChild(sideItem(name,url==="#"?"لسه محتاج رابط حسابك":"منصة خارجية — افتح وانسخ السؤال",url,name));if(url==="#")nd.appendChild(sideItem(name,"محتاج تضيف رابط حسابك",url,name))}
@@ -366,10 +361,9 @@ if(!nd.children.length)nd.innerHTML="<span class=small>كله متظبط، مف�
 $("addModel").onclick=()=>{const name=prompt("اسم النموذج أو المنصة");if(!name)return;const url=prompt("الرابط");if(!url)return;const m=customModels();m.push({name:name.trim(),url:url.trim()});try{localStorage.setItem("customModels",JSON.stringify(m))}catch(e){}renderSidebar()};
 $("sideToggle").onclick=()=>{$("sidebar").classList.toggle("open")};$("profToggle").onclick=()=>{$("profile").classList.toggle("open")};
 function platLinks(){try{return JSON.parse(localStorage.getItem("platLinks"))||{}}catch(e){return{}}}
-function renderPlat(){const saved=platLinks();$("platforms").innerHTML="";for(const [name,def] of PLAT){const url=saved[name]||def;const d=document.createElement("div");d.className="pcard";const b=document.createElement("b");b.textContent=name;d.appendChild(b);const a=document.createElement("a");a.textContent="افتح في تبويب جديد";a.href=url;a.target="_blank";a.rel="noopener";d.appendChild(a);const e=document.createElement("button");e.className="ghost";e.textContent="تعديل الرابط";e.onclick=()=>{const v=prompt("رابط "+name,url==="#"?"":url);if(v!==null){const m=platLinks();m[name]=v.trim()||"#";try{localStorage.setItem("platLinks",JSON.stringify(m))}catch(x){}renderPlat()}};d.appendChild(document.createTextNode(" "));d.appendChild(e);$("platforms").appendChild(d)}if(typeof renderSidebar==="function")renderSidebar()}
 const ROOM_MEMBERS=[["بيكاتشو","قائد الفريق · يوتيوب وحسابات","#FFD60A","ب",null],["ميمو","فيسبوك وإنستجرام وسوشيال","#4CC9F0","م",null],["زيكو","مساعدة ومراجعة","#F72585","ز",null],["بلا كود","برمجة وبحث ومراجعة","#80ED99","ب","بلا كود"],["@Gemini","Gemini 4 Hydrogen · Google","#4285F4","G","Gemini"],["@Groq","GPT-OSS 120B · Groq","#F55036","G","Groq"],["@Coder","Nemotron Ultra · برمجة","#76B900","C","Coder"],["@Qwen","Qwen3.8 27B · Groq","#615CED","Q","Qwen"]];
 for(const [name,role,color,initial,tag] of ROOM_MEMBERS){const b=document.createElement("button");b.className="roomMember";b.title=tag?("نادي "+name):name;const av=document.createElement("span");av.className="ava";av.style.background=color;av.textContent=initial;b.appendChild(av);const meta=document.createElement("span");meta.className="meta";const nm=document.createElement("b");const dot=document.createElement("span");dot.className="dot";nm.appendChild(dot);nm.appendChild(document.createTextNode(name));meta.appendChild(nm);const rl=document.createElement("span");rl.className="small";rl.textContent=role;meta.appendChild(rl);b.appendChild(meta);if(tag)b.onclick=()=>{const t=$("text");const mention=tag==="بلا كود"?"بلا كود ":"@"+tag+" ";t.value=(t.value.trim()?t.value.trim()+" ":"")+mention;t.focus()};$("roomMembers").appendChild(b)}
-renderPlat();renderSidebar();
+renderSidebar();
 $("copyQ").onclick=async()=>{const t=$("text").value.trim();if(!t){$("st").textContent="اكتب السؤال الأول";return}await navigator.clipboard.writeText(t);$("st").textContent="اتنسخ السؤال، الصقه في أي منصة ✅"};
 function socialCards(){try{return JSON.parse(localStorage.getItem("socialCards"))||[]}catch(e){return[]}}
 function renderSocial(){const cards=socialCards();$("social").innerHTML=cards.length?"":"<span class=small>لا بطاقات بعد — ميمو يضيف أول حالة.</span>";cards.forEach((c,i)=>{const d=document.createElement("div");d.className="scard";d.textContent=c.name+" · "+c.status+" · "+c.date+" · الجاي: "+c.next+" ";if(c.link){const a=document.createElement("a");a.href=c.link;a.target="_blank";a.rel="noopener";a.textContent="الرابط";a.style.color="var(--accent)";d.appendChild(a)}const del=document.createElement("button");del.className="ghost";del.textContent="حذف";del.onclick=()=>{const m=socialCards();m.splice(i,1);try{localStorage.setItem("socialCards",JSON.stringify(m))}catch(x){}renderSocial()};d.appendChild(document.createTextNode(" "));d.appendChild(del);$("social").appendChild(d)})}
