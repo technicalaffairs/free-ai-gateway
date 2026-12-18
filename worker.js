@@ -584,6 +584,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--accent);outline-
 textarea{width:100%;min-height:72px;resize:vertical}
 button{background:var(--accent);color:var(--on-accent);font-weight:700;border:0;cursor:pointer}
 button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--border)}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:10px;overflow:hidden}.seg button{border:0;border-radius:0;background:var(--surface);color:var(--text);padding:8px 14px;cursor:pointer}.seg button.active{background:#FF7A1A;color:#fff;font-weight:700}
 .row{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap;align-items:center}
 #st{color:var(--muted);font-size:13px}
 .bar{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
@@ -676,12 +677,12 @@ main{display:flex;flex-direction:column;height:calc(100dvh - 32px);min-height:0}
 </header><div id="searchResults"></div>
 <div id="pinnedBox"><b>📌 المثبتة</b><div id="pinnedList"></div></div>
 <div id="list"></div>
-<div id="composer"><div class="row" id="meetingRow" style="display:none"><label><input type="checkbox" id="meetingMode"> وضع اجتماع (سؤال لكذا نموذج)</label><span id="meetingModels"></span></div><div class="row" id="splitRow" style="display:none"><label><input type="checkbox" id="splitMode"> 🧩 وضع مهمة مقسمة (كل واحد جزء وبعدها نجمعها)</label><span id="splitModels"></span></div>
+<div id="composer"><div class="row" id="meetingRow" style="display:none"><input type="checkbox" id="meetingMode" style="display:none"><b>اجتماع — اختار المشاركين:</b><span id="meetingModels"></span></div><div class="row" id="splitRow" style="display:none"><input type="checkbox" id="splitMode" style="display:none"><b>🧩 مهمة مقسمة — اختار المشاركين:</b><span id="splitModels"></span></div>
 <div id="replyBar"><span class="qtext" id="replyBarText"></span><button id="replyCancel" class="ghost" style="padding:2px 10px;min-height:0;font-size:12px">إلغاء الرد ✕</button></div>
 <textarea id="text" placeholder="اكتب رسالتك للفريق…"></textarea>
 <div id="drop">اسحب ملفات هنا أو الصقها (Ctrl+V) أو اخترها — أنواع مسموحة: pdf, docx, xlsx, pptx, txt, csv, md, html, json, png, jpg, jpeg, gif, webp, mp3, mp4 — حد أقصى 10 ملفات، 8MB للملف.</div>
 <div id="preview"></div>
-<div class="row"><button id="send">ابعت</button><label>📎 ارفق ملفات <input id="files" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.md,.html,.json,.png,.jpg,.jpeg,.gif,.webp,.mp3,.mp4"></label><button id="meetingToggle" class="ghost" type="button">اجتماع ▸</button><button id="splitToggle" class="ghost" type="button">🧩 مهمة مقسمة ▸</button><span id="st"></span></div></div></main>
+<div class="row"><button id="send">ابعت</button><label>📎 ارفق ملفات <input id="files" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.md,.html,.json,.png,.jpg,.jpeg,.gif,.webp,.mp3,.mp4"></label><span class="seg" role="tablist"><button id="modeNormal" class="active" type="button">عادي</button><button id="modeMeeting" type="button">اجتماع</button><button id="modeSplit" type="button">🧩 مهمة مقسمة</button></span><span id="st"></span></div></div></main>
 <script>
 window.addEventListener("error",e=>{try{let b=document.getElementById("errBanner");if(!b){b=document.createElement("div");b.id="errBanner";b.style.cssText="position:fixed;top:0;left:0;right:0;z-index:999;background:#B91C1C;color:#fff;padding:10px;text-align:center;font-weight:700";document.body.appendChild(b)}b.textContent="حصل خطأ في جزء من الغرفة: "+(e.message||"غير معروف")+" — اعمل تحديث قوي Ctrl+F5، ولو استمر بلغ بيكاتشو"}catch(_){}});
 let last=0;let curThread=1;try{curThread=Number(localStorage.getItem("teamThread"))||1}catch(e){}const $=id=>document.getElementById(id);
@@ -785,11 +786,8 @@ $("searchClear").onclick=()=>{$("search").value="";$("searchResults").innerHTML=
 function buildSel(cls,boxId,key){let saved=null;try{const v=JSON.parse(localStorage.getItem(key));if(Array.isArray(v))saved=v}catch(e){}
  for(const n of ["بيكاتشو","ميمو","زيكو","Groq","Qwen","Gemini","Coder","Gemma","GLM","Kimi","Kilo","بلا كود"]){const l=document.createElement("label");l.style.marginInlineEnd="8px";const c=document.createElement("input");c.type="checkbox";c.className=cls;c.value=n;c.checked=saved?saved.includes(n):true;c.onchange=()=>{try{localStorage.setItem(key,JSON.stringify([...document.querySelectorAll("."+cls+":checked")].map(x=>x.value)))}catch(e){}};l.appendChild(c);l.appendChild(document.createTextNode(" "+(["بيكاتشو","ميمو","زيكو","بلا كود"].includes(n)?n:"@"+n)));$(boxId).appendChild(l)}}
 buildSel("meetSel","meetingModels","teamMeetSel");buildSel("splitSel","splitModels","teamSplitSel");
-function syncModeRows(){$("meetingRow").style.display=$("meetingMode").checked?"flex":"none";$("splitRow").style.display=$("splitMode").checked?"flex":"none";$("meetingToggle").textContent=$("meetingMode").checked?"اجتماع ▾":"اجتماع ▸";$("splitToggle").textContent=$("splitMode").checked?"🧩 مهمة مقسمة ▾":"🧩 مهمة مقسمة ▸"}
-$("meetingToggle").onclick=()=>{const on=!$("meetingMode").checked;$("meetingMode").checked=on;if(on)$("splitMode").checked=false;syncModeRows()};
-$("splitToggle").onclick=()=>{const on=!$("splitMode").checked;$("splitMode").checked=on;if(on)$("meetingMode").checked=false;syncModeRows()};
-$("splitMode").onchange=()=>{if($("splitMode").checked)$("meetingMode").checked=false;syncModeRows()};
-$("meetingMode").onchange=()=>{if($("meetingMode").checked)$("splitMode").checked=false;syncModeRows()};
+function setMode(m){$("meetingMode").checked=m==="meeting";$("splitMode").checked=m==="split";$("meetingRow").style.display=m==="meeting"?"flex":"none";$("splitRow").style.display=m==="split"?"flex":"none";$("modeNormal").classList.toggle("active",m==="normal");$("modeMeeting").classList.toggle("active",m==="meeting");$("modeSplit").classList.toggle("active",m==="split")}
+$("modeNormal").onclick=()=>setMode("normal");$("modeMeeting").onclick=()=>setMode("meeting");$("modeSplit").onclick=()=>setMode("split");setMode("normal");
 async function loadThreads(){const code=$("code").value.trim();if(!code)return;const r=await fetch("/team/threads",{headers:{"x-team-code":code}}).catch(()=>null);if(!r||!r.ok)return;const d=await r.json();const box=$("threads");box.innerHTML="";
  if(!d.threads.some(t=>t.id===curThread))curThread=1;
  for(const t of d.threads){const d2=document.createElement("div");d2.className="sitem";if(t.id===curThread)d2.style.borderColor="var(--accent)";
