@@ -203,6 +203,8 @@ async function teamThreads(request, env, url) {
       if (id === 1) return json({ error: "main thread cannot be deleted" }, 400);
       await env.DB.batch([
         env.DB.prepare("DELETE FROM team_pending WHERE thread_id = ?").bind(id),
+        env.DB.prepare("DELETE FROM team_discussion_replies WHERE disc_id IN (SELECT id FROM team_discussions WHERE thread_id = ?)").bind(id),
+        env.DB.prepare("DELETE FROM team_discussions WHERE thread_id = ?").bind(id),
         env.DB.prepare("DELETE FROM team_messages WHERE thread_id = ?").bind(id),
         env.DB.prepare("DELETE FROM team_threads WHERE id = ?").bind(id),
       ]);
@@ -237,8 +239,11 @@ async function teamPost(request, env, ctx) {
   const participant = x => TEAM_MODELS.some(m => m.sender === x) || x === "بلا كود" || TEAM_BOTS.includes(x);
   const meetingList = Array.isArray(body.meeting) ? [...new Set(body.meeting.filter(participant))].slice(0, 12) : [];
   const splitList = Array.isArray(body.split) ? [...new Set(body.split.filter(participant))].slice(0, 12) : [];
-  const isSplit = splitList.length >= 1 && (sender === "سامح" || sender === "بيكاتشو");
-  const isMeeting = !isSplit && meetingList.length >= 1 && (sender === "سامح" || sender === "بيكاتشو");
+  const discList = Array.isArray(body.discussion) ? [...new Set(body.discussion.filter(participant))].slice(0, 12) : [];
+  const canLead = sender === "سامح" || sender === "بيكاتشو";
+  const isDisc = discList.length >= 1 && canLead;
+  const isSplit = !isDisc && splitList.length >= 1 && canLead;
+  const isMeeting = !isDisc && !isSplit && meetingList.length >= 1 && canLead;
   const threadId = await teamThreadId(env, body.thread_id);
   // Reply-to (quote): separate from reply_to, which links meeting/split cards
   // to their question. Validated to exist in the same thread.
@@ -248,7 +253,7 @@ async function teamPost(request, env, ctx) {
     const q = await env.DB.prepare("SELECT sender FROM team_messages WHERE id = ? AND COALESCE(thread_id, 1) = ?").bind(quoteTo, threadId).first().catch(() => null);
     if (q) quotedSender = q.sender; else quoteTo = null;
   }
-  const ins = await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, meeting, thread_id, quote_to) VALUES (?, ?, ?, ?, ?, ?)").bind(sender, content, Date.now(), isSplit ? 3 : isMeeting ? 1 : 0, threadId, quoteTo).run();
+  const ins = await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, meeting, thread_id, quote_to) VALUES (?, ?, ?, ?, ?, ?)").bind(sender, content, Date.now(), isDisc ? 7 : isSplit ? 3 : isMeeting ? 1 : 0, threadId, quoteTo).run();
   await env.DB.prepare("UPDATE team_threads SET updated = ? WHERE id = ?").bind(Date.now(), threadId).run().catch(() => {});
   const id = ins.meta.last_row_id;
   // Replies run in the background so sending returns instantly. Jobs are
@@ -258,23 +263,34 @@ async function teamPost(request, env, ctx) {
   // insert. Persisted jobs are re-driven by every /team/messages poll.
   const mentionedModels = (sender === "سامح" || sender === "بيكاتشو") ? TEAM_MODELS.filter(m => m.mention.test(content)) : [];
   let splitId = null;
+  let discId = null;
+  if (isDisc) {
+    const dins = await env.DB.prepare("INSERT INTO team_discussions (msg_id, thread_id, question, participants, status, created, updated) VALUES (?, ?, ?, ?, 'جولة 1', ?, ?)").bind(id, threadId, content, JSON.stringify(discList), Date.now(), Date.now()).run();
+    discId = dins.meta.last_row_id;
+    for (const x of discList) {
+      await env.DB.prepare("INSERT INTO team_discussion_replies (disc_id, assignee, round, status, created, updated) VALUES (?, ?, 1, ?, ?, ?)").bind(discId, x, TEAM_BOTS.includes(x) ? "منتظر رد" : "شغال", Date.now(), Date.now()).run();
+    }
+    await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting, thread_id) VALUES ('بيكاتشو', ?, ?, ?, 8, ?)").bind("💬 بدأ النقاش — الجولة 1: كل مشارك يقول رأيه باختصار، وبعدها جولة 2 للنقد والاقتراح على كلام بعض، وفي الآخر خلاصة واحدة.", Date.now(), id, threadId).run();
+  }
   if (isSplit) {
     const sins = await env.DB.prepare("INSERT INTO team_splits (msg_id, thread_id, task, participants, status, created, updated) VALUES (?, ?, ?, ?, 'تخطيط', ?, ?)").bind(id, threadId, content, JSON.stringify(splitList), Date.now(), Date.now()).run();
     splitId = sins.meta.last_row_id;
   }
-  const jobs = isSplit
+  const jobs = isDisc
+    ? discList.filter(x => !TEAM_BOTS.includes(x)).map(x => ({ sender: x, provider: (TEAM_MODELS.find(m => m.sender === x) || {}).provider || "", meeting: 0, kind: "disc-r1", ref_id: discId }))
+    : isSplit
     ? [{ sender: "Groq", provider: "groq", meeting: 0, kind: "split-plan", ref_id: splitId }]
     : isMeeting
     ? meetingList.filter(x => !TEAM_BOTS.includes(x)).map(x => ({ sender: x, provider: (TEAM_MODELS.find(m => m.sender === x) || {}).provider || "", meeting: 1 }))
     : mentionedModels.map(m => ({ sender: m.sender, provider: m.provider, meeting: 0 }));
   const addressedOther = (/ميمو|بيكاتشو|زيكو/.test(content) || mentionedModels.length) && !/بلا\s*كود/.test(content);
   // Replying to a model/Bala card continues the discussion with that member.
-  const quotedModel = (!isSplit && !isMeeting && (sender === "سامح" || sender === "بيكاتشو") && quotedSender && quotedSender !== sender)
+  const quotedModel = (!isDisc && !isSplit && !isMeeting && (sender === "سامح" || sender === "بيكاتشو") && quotedSender && quotedSender !== sender)
     ? TEAM_MODELS.find(m => m.sender === quotedSender) : null;
   if (quotedModel && !jobs.some(j => j.sender === quotedModel.sender)) {
     jobs.push({ sender: quotedModel.sender, provider: quotedModel.provider, meeting: 0 });
   }
-  if (!isSplit && !isMeeting && sender !== "بلا كود" && !TEAM_MODELS.some(m => m.sender === sender) && (/بلا\s*كود/.test(content) || ((sender === "سامح" || sender === "بيكاتشو") && !addressedOther && !quotedModel))) {
+  if (!isDisc && !isSplit && !isMeeting && sender !== "بلا كود" && !TEAM_MODELS.some(m => m.sender === sender) && (/بلا\s*كود/.test(content) || ((sender === "سامح" || sender === "بيكاتشو") && !addressedOther && !quotedModel))) {
     jobs.push({ sender: "بلا كود", provider: "", meeting: 0 });
   }
   for (const j of jobs) {
@@ -283,10 +299,19 @@ async function teamPost(request, env, ctx) {
   // Bot teammates (ميمو/زيكو/بيكاتشو) reply through their own bots/brain,
   // not gateway jobs: post a summons naming each selected bot with the
   // question; the page shows a waiting card that fills when they reply.
-  if (isMeeting) {
-    for (const bot of meetingList.filter(x => TEAM_BOTS.includes(x))) {
-      await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting, thread_id) VALUES ('بيكاتشو', ?, ?, ?, 6, ?)").bind("📣 " + bot + "، مطلوب ردك في الاجتماع ده على سؤال سامح اللي فوق: «" + content.slice(0, 500) + "» — رد هنا في الشات ده.", Date.now(), id, threadId).run();
+  if (isMeeting || isDisc) {
+    for (const bot of (isDisc ? discList : meetingList).filter(x => TEAM_BOTS.includes(x))) {
+      await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting, thread_id) VALUES ('بيكاتشو', ?, ?, ?, 6, ?)").bind("📣 " + bot + "، مطلوب ردك في " + (isDisc ? "النقاش ده (الجولة 1)" : "الاجتماع ده") + " على سؤال سامح اللي فوق: «" + content.slice(0, 500) + "» — رد هنا في الشات ده.", Date.now(), id, threadId).run();
     }
+  }
+  if (isDisc && !discList.some(x => !TEAM_BOTS.includes(x))) {
+    const claim = await env.DB.prepare("UPDATE team_discussions SET status = 'تجميع', updated = ? WHERE id = ? AND status = 'جولة 1'").bind(Date.now(), discId).run();
+    if (claim.meta.changes) await env.DB.prepare("INSERT INTO team_pending (msg_id, sender, provider, status, ts, meeting, thread_id, kind, ref_id) VALUES (?, 'Groq', 'groq', 'pending', ?, 0, ?, 'disc-merge', ?)").bind(id, Date.now(), threadId, discId).run();
+  }
+  // A bot posting in a thread completes its oldest pending discussion reply.
+  if (TEAM_BOTS.includes(sender)) {
+    const pendDisc = await env.DB.prepare("SELECT r.id FROM team_discussion_replies r JOIN team_discussions d ON d.id = r.disc_id WHERE r.assignee = ? AND r.status != 'خلص' AND d.thread_id = ? ORDER BY r.id ASC LIMIT 1").bind(sender, threadId).first().catch(() => null);
+    if (pendDisc) await env.DB.prepare("UPDATE team_discussion_replies SET status = 'خلص', reply = ?, updated = ? WHERE id = ?").bind(content.slice(0, 4000), Date.now(), pendDisc.id).run();
   }
   // A bot posting in a thread completes its oldest pending split part there.
   if (TEAM_BOTS.includes(sender)) {
@@ -313,6 +338,11 @@ async function teamProcessPending(env, ctx, requestUrl) {
     const claim = await env.DB.prepare("UPDATE team_pending SET status = 'running', ts = ? WHERE id = ? AND (status = 'pending' OR ts < ?)").bind(Date.now(), job.id, Date.now() - 45000).run();
     if (!claim.meta.changes) return;
     try {
+      if (job.kind && job.kind.startsWith("disc-")) {
+        await teamDiscJob(env, ctx, requestUrl, job);
+        await env.DB.prepare("DELETE FROM team_pending WHERE id = ?").bind(job.id).run();
+        return;
+      }
       if (job.kind && job.kind.startsWith("split-")) {
         await teamSplitJob(env, ctx, requestUrl, job);
         await env.DB.prepare("DELETE FROM team_pending WHERE id = ?").bind(job.id).run();
@@ -477,6 +507,89 @@ async function teamSplitJob(env, ctx, requestUrl, job) {
     const partsText = allParts.map((r, i) => "جزء " + (i + 1) + " — " + r.assignee + ": " + r.part + "\n" + (r.reply || "(منتظر رد)")).join("\n\n");
     await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting, thread_id) VALUES ('بيكاتشو', ?, ?, ?, 5, ?)").bind("✅ النتيجة المجمعة:\n" + body + "\n\n— الأجزاء —\n" + partsText, Date.now(), split.msg_id, split.thread_id).run();
     await env.DB.prepare("UPDATE team_splits SET status = 'خلص', updated = ? WHERE id = ?").bind(Date.now(), split.id).run();
+    await done(!!merged);
+  }
+}
+
+// Discussion mode (Sameh: let them talk and propose to each other, bounded):
+// round 1 brief opinions, round 2 critique/proposals by name on truncated
+// round-1 replies, then ONE summary. Max 2 rounds — no reply loops, and
+// each participant only ever sees the question + short excerpts (tokens).
+async function teamDiscAdvance(env, ctx, requestUrl, disc) {
+  const participants = JSON.parse(disc.participants || "[]");
+  const models = participants.filter(x => !TEAM_BOTS.includes(x));
+  if (disc.status === "جولة 1") {
+    const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM team_discussion_replies WHERE disc_id = ? AND round = 1 AND status != 'خلص' AND assignee NOT IN ('بيكاتشو', 'ميمو', 'زيكو')").bind(disc.id).first();
+    if (left && left.n > 0) return;
+    const claim = await env.DB.prepare("UPDATE team_discussions SET status = 'جولة 2', updated = ? WHERE id = ? AND status = 'جولة 1'").bind(Date.now(), disc.id).run();
+    if (!claim.meta.changes) return;
+    await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting, thread_id) VALUES ('بيكاتشو', ?, ?, ?, 8, ?)").bind("💬 الجولة 1 خلصت — الجولة 2: كل واحد يقرأ كلام الباقيين ويقترح تحسين أو ينقد نقطة بالاسم.", Date.now(), disc.msg_id, disc.thread_id).run();
+    for (const x of participants) {
+      await env.DB.prepare("INSERT INTO team_discussion_replies (disc_id, assignee, round, status, created, updated) VALUES (?, ?, 2, ?, ?, ?)").bind(disc.id, x, TEAM_BOTS.includes(x) ? "منتظر رد" : "شغال", Date.now(), Date.now()).run();
+      if (TEAM_BOTS.includes(x)) {
+        await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting, thread_id) VALUES ('بيكاتشو', ?, ?, ?, 6, ?)").bind("📣 " + x + "، الجولة 2 من النقاش: اقرأ ردود الجولة 1 اللي فوق واقترح تحسين أو انقد نقطة بالاسم — رد هنا في الشات ده.", Date.now(), disc.msg_id, disc.thread_id).run();
+      } else {
+        await env.DB.prepare("INSERT INTO team_pending (msg_id, sender, provider, status, ts, meeting, thread_id, kind, ref_id) VALUES (?, ?, '', 'pending', ?, 0, ?, 'disc-r2', ?)").bind(disc.msg_id, x, Date.now(), disc.thread_id, disc.id).run();
+      }
+    }
+    if (!models.length) {
+      const c2 = await env.DB.prepare("UPDATE team_discussions SET status = 'تجميع', updated = ? WHERE id = ? AND status = 'جولة 2'").bind(Date.now(), disc.id).run();
+      if (c2.meta.changes) await env.DB.prepare("INSERT INTO team_pending (msg_id, sender, provider, status, ts, meeting, thread_id, kind, ref_id) VALUES (?, 'Groq', 'groq', 'pending', ?, 0, ?, 'disc-merge', ?)").bind(disc.msg_id, Date.now(), disc.thread_id, disc.id).run();
+    }
+    if (ctx && ctx.waitUntil) ctx.waitUntil(teamProcessPending(env, ctx, requestUrl).catch(() => {}));
+    return;
+  }
+  if (disc.status === "جولة 2") {
+    const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM team_discussion_replies WHERE disc_id = ? AND round = 2 AND status != 'خلص' AND assignee NOT IN ('بيكاتشو', 'ميمو', 'زيكو')").bind(disc.id).first();
+    if (left && left.n > 0) return;
+    const claim = await env.DB.prepare("UPDATE team_discussions SET status = 'تجميع', updated = ? WHERE id = ? AND status = 'جولة 2'").bind(Date.now(), disc.id).run();
+    if (!claim.meta.changes) return;
+    await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting, thread_id) VALUES ('بيكاتشو', ?, ?, ?, 8, ?)").bind("💬 الجولة 2 خلصت — بجمع الخلاصة دلوقتي.", Date.now(), disc.msg_id, disc.thread_id).run();
+    await env.DB.prepare("INSERT INTO team_pending (msg_id, sender, provider, status, ts, meeting, thread_id, kind, ref_id) VALUES (?, 'Groq', 'groq', 'pending', ?, 0, ?, 'disc-merge', ?)").bind(disc.msg_id, Date.now(), disc.thread_id, disc.id).run();
+    if (ctx && ctx.waitUntil) ctx.waitUntil(teamProcessPending(env, ctx, requestUrl).catch(() => {}));
+  }
+}
+async function teamDiscJob(env, ctx, requestUrl, job) {
+  const t0 = Date.now();
+  const done = async ok => { await env.DB.prepare("INSERT INTO team_model_status (sender, ok, latency, ts) VALUES (?, ?, ?, ?) ON CONFLICT(sender) DO UPDATE SET ok = excluded.ok, latency = excluded.latency, ts = excluded.ts").bind(job.sender, ok ? 1 : 0, Date.now() - t0, Date.now()).run().catch(() => {}); };
+  const disc = await env.DB.prepare("SELECT * FROM team_discussions WHERE id = ?").bind(job.ref_id).first();
+  if (!disc || disc.status === "خلص") return;
+  if (job.kind === "disc-r1" || job.kind === "disc-r2") {
+    const round = job.kind === "disc-r1" ? 1 : 2;
+    const row = await env.DB.prepare("SELECT * FROM team_discussion_replies WHERE disc_id = ? AND assignee = ? AND round = ?").bind(disc.id, job.sender, round).first();
+    if (!row || row.status === "خلص") { await teamDiscAdvance(env, ctx, requestUrl, disc); return; }
+    let user;
+    if (round === 1) {
+      user = "سؤال سامح للنقاش: " + disc.question.slice(0, 1500) + "\nقول رأيك واقتراحك باختصار شديد (٥ سطور بالكتير) بالمصري.";
+    } else {
+      const { results: r1 } = await env.DB.prepare("SELECT assignee, reply FROM team_discussion_replies WHERE disc_id = ? AND round = 1 AND status = 'خلص' AND reply IS NOT NULL ORDER BY id ASC").bind(disc.id).all();
+      const others = r1.filter(r => r.assignee !== job.sender).map(r => r.assignee + ": " + String(r.reply).slice(0, 500)).join("\n\n");
+      user = "سؤال سامح: " + disc.question.slice(0, 800) + "\n\nردود الجولة 1 من الباقيين:\n" + (others || "(لسه مفيش ردود)") + "\n\nالجولة 2: اقترح تحسينًا على اقتراح حد بالاسم أو انقد نقطة ضعيفة بالاسم، ولو متفق مع حد قوله. باختصار شديد (٥ سطور بالكتير) بالمصري، وما تكررش رأيك الأول.";
+    }
+    const reply = await teamCallModel(env, ctx, requestUrl, job.sender,
+      "أنت " + job.sender + " في نقاش غرفة قيادة سامح مع فريقه ونماذج تانية. شارك بذكاء واختصار بالمصري، وما تناديش حد لرد جديد — النقاش جولتين بس وبيتقفل بخلاصة.",
+      user, 500, "disc-" + disc.id + "-r" + round + "-" + job.sender);
+    const text = (reply || "مزودي مشغول دلوقتي، ما قدرتش أشارك في الجولة دي.").slice(0, 4000);
+    await env.DB.prepare("UPDATE team_discussion_replies SET status = 'خلص', reply = ?, updated = ? WHERE id = ?").bind(text, Date.now(), row.id).run();
+    await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting, thread_id) VALUES (?, ?, ?, ?, 8, ?)").bind(job.sender, "💬 جولة " + round + ":\n" + text, Date.now(), disc.msg_id, disc.thread_id).run();
+    await done(!!reply);
+    const fresh = await env.DB.prepare("SELECT * FROM team_discussions WHERE id = ?").bind(disc.id).first();
+    await teamDiscAdvance(env, ctx, requestUrl, fresh);
+    return;
+  }
+  if (job.kind === "disc-merge") {
+    const { results: all } = await env.DB.prepare("SELECT assignee, round, reply, status FROM team_discussion_replies WHERE disc_id = ? ORDER BY round ASC, id ASC").bind(disc.id).all();
+    const got = all.filter(r => r.status === "خلص" && r.reply);
+    const pendingBots = all.filter(r => r.status !== "خلص");
+    const merged = got.length ? await teamCallModel(env, ctx, requestUrl, "Groq",
+      "أنت مجمّع نقاش. اكتب خلاصة واحدة بالمصري: نقاط الاتفاق، وأحسن اقتراح طلع من النقاش ومين قاله، وأي خلاف مهم لسه مفتوح. باختصار ومن غير إضافة من عندك.",
+      "سؤال سامح: " + disc.question.slice(0, 1000) + "\n\nردود النقاش:\n" + got.map(r => "جولة " + r.round + " — " + r.assignee + ": " + String(r.reply).slice(0, 800)).join("\n\n"),
+      900, "disc-merge-" + disc.id) : null;
+    const pendingNote = pendingBots.length ? "\n\n⏳ ردود لسه منتظرة أصحابها (هتظهر في بطاقات الانتظار لما يردوا):\n" + pendingBots.map(r => "- " + r.assignee + " (جولة " + r.round + ")").join("\n") : "";
+    const body = (merged || got.map(r => "جولة " + r.round + " — " + r.assignee + ":\n" + r.reply).join("\n\n") || "لسه مفيش ردود وصلت.") + pendingNote;
+    const repliesText = all.map(r => "جولة " + r.round + " — " + r.assignee + ":\n" + (r.reply || "(منتظر رد)")).join("\n\n");
+    await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting, thread_id) VALUES ('بيكاتشو', ?, ?, ?, 9, ?)").bind("✅ خلاصة النقاش:\n" + body + "\n\n— ردود النقاش —\n" + repliesText, Date.now(), disc.msg_id, disc.thread_id).run();
+    await env.DB.prepare("UPDATE team_discussions SET status = 'خلص', updated = ? WHERE id = ?").bind(Date.now(), disc.id).run();
     await done(!!merged);
   }
 }
@@ -677,12 +790,12 @@ main{display:flex;flex-direction:column;height:calc(100dvh - 32px);min-height:0}
 </header><div id="searchResults"></div>
 <div id="pinnedBox"><b>📌 المثبتة</b><div id="pinnedList"></div></div>
 <div id="list"></div>
-<div id="composer"><div class="row" id="meetingRow" style="display:none"><input type="checkbox" id="meetingMode" style="display:none"><b>اجتماع — اختار المشاركين:</b><span id="meetingModels"></span></div><div class="row" id="splitRow" style="display:none"><input type="checkbox" id="splitMode" style="display:none"><b>🧩 مهمة مقسمة — اختار المشاركين:</b><span id="splitModels"></span></div>
+<div id="composer"><div class="row" id="meetingRow" style="display:none"><input type="checkbox" id="meetingMode" style="display:none"><b>اجتماع — اختار المشاركين:</b><span id="meetingModels"></span></div><div class="row" id="splitRow" style="display:none"><input type="checkbox" id="splitMode" style="display:none"><b>🧩 مهمة مقسمة — اختار المشاركين:</b><span id="splitModels"></span></div><div class="row" id="discRow" style="display:none"><input type="checkbox" id="discMode" style="display:none"><b>💬 نقاش جولتين — اختار المشاركين:</b><span id="discModels"></span></div>
 <div id="replyBar"><span class="qtext" id="replyBarText"></span><button id="replyCancel" class="ghost" style="padding:2px 10px;min-height:0;font-size:12px">إلغاء الرد ✕</button></div>
 <textarea id="text" placeholder="اكتب رسالتك للفريق…"></textarea>
 <div id="drop">اسحب ملفات هنا أو الصقها (Ctrl+V) أو اخترها — أنواع مسموحة: pdf, docx, xlsx, pptx, txt, csv, md, html, json, png, jpg, jpeg, gif, webp, mp3, mp4 — حد أقصى 10 ملفات، 8MB للملف.</div>
 <div id="preview"></div>
-<div class="row"><button id="send">ابعت</button><label>📎 ارفق ملفات <input id="files" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.md,.html,.json,.png,.jpg,.jpeg,.gif,.webp,.mp3,.mp4"></label><span class="seg" role="tablist"><button id="modeNormal" class="active" type="button">عادي</button><button id="modeMeeting" type="button">اجتماع</button><button id="modeSplit" type="button">🧩 مهمة مقسمة</button></span><span id="st"></span></div></div></main>
+<div class="row"><button id="send">ابعت</button><label>📎 ارفق ملفات <input id="files" type="file" multiple accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.md,.html,.json,.png,.jpg,.jpeg,.gif,.webp,.mp3,.mp4"></label><span class="seg" role="tablist"><button id="modeNormal" class="active" type="button">عادي</button><button id="modeMeeting" type="button">اجتماع</button><button id="modeSplit" type="button">🧩 مهمة مقسمة</button><button id="modeDisc" type="button">💬 نقاش</button></span><span id="st"></span></div></div></main>
 <script>
 window.addEventListener("error",e=>{try{let b=document.getElementById("errBanner");if(!b){b=document.createElement("div");b.id="errBanner";b.style.cssText="position:fixed;top:0;left:0;right:0;z-index:999;background:#B91C1C;color:#fff;padding:10px;text-align:center;font-weight:700";document.body.appendChild(b)}b.textContent="حصل خطأ في جزء من الغرفة: "+(e.message||"غير معروف")+" — اعمل تحديث قوي Ctrl+F5، ولو استمر بلغ بيكاتشو"}catch(_){}});
 let last=0;let curThread=1;try{curThread=Number(localStorage.getItem("teamThread"))||1}catch(e){}const $=id=>document.getElementById(id);
@@ -704,10 +817,10 @@ async function loadNow(){const code=$("code").value.trim();if(!code)return;try{l
  const r=await fetch("/team/messages?after="+last+"&thread="+curThread,{headers:{"x-team-code":code}});if(!r.ok){window.__loggedIn=false;setLoggedIn(false);$("st").textContent="الكود غلط أو الاتصال فشل ("+r.status+")";return}if(!window.__loggedIn){window.__loggedIn=true;setLoggedIn(true)}
  const d=await r.json();try{renderPinned(d.pinned||[])}catch(e){console.error(e)}try{renderStatus(d.status||[])}catch(e){console.error(e)}window.__votes={};for(const v of (d.votes||[]))window.__votes[v.msg_id]=v.votes;
  for(const m of d.messages){last=Math.max(last,m.id);if($("list").querySelector('[data-mid="'+m.id+'"]'))continue;
- if((m.meeting===2||m.meeting===4)&&m.reply_to){const grid=document.getElementById("meet-"+m.reply_to);if(grid){const card=document.createElement("div");card.className="meetCard";card.dataset.mid=m.id;const w=document.createElement("div");w.className="small";w.textContent=(m.meeting===4?"جزء ":"رد ")+m.sender;card.appendChild(w);const body=document.createElement("div");body.style.whiteSpace="pre-wrap";body.textContent=m.content;card.appendChild(body);if(m.meeting===2){const vb=document.createElement("button");vb.className="ghost";vb.textContent="صوّت ("+(window.__votes[m.id]||0)+")";vb.onclick=async()=>{const vr=await fetch("/team/vote",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),msg_id:m.id})});const vd=await vr.json().catch(()=>({}));vb.textContent="صوّت ("+(vd.votes||0)+")"};card.appendChild(vb)}card.appendChild(replyBtn(m));grid.appendChild(card);continue}}
+ if((m.meeting===2||m.meeting===4||m.meeting===8)&&m.reply_to){const grid=document.getElementById("meet-"+m.reply_to);if(grid){const card=document.createElement("div");card.className="meetCard";card.dataset.mid=m.id;const w=document.createElement("div");w.className="small";w.textContent=(m.meeting===4?"جزء ":m.meeting===8?"نقاش ":"رد ")+m.sender;card.appendChild(w);const body=document.createElement("div");body.style.whiteSpace="pre-wrap";body.textContent=m.content;card.appendChild(body);if(m.meeting===2){const vb=document.createElement("button");vb.className="ghost";vb.textContent="صوّت ("+(window.__votes[m.id]||0)+")";vb.onclick=async()=>{const vr=await fetch("/team/vote",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),msg_id:m.id})});const vd=await vr.json().catch(()=>({}));vb.textContent="صوّت ("+(vd.votes||0)+")"};card.appendChild(vb)}card.appendChild(replyBtn(m));grid.appendChild(card);continue}}
  if(m.meeting===6&&m.reply_to){const grid=document.getElementById("meet-"+m.reply_to);const bot=["بيكاتشو","ميمو","زيكو"].find(b=>m.content.includes(b));if(grid&&bot){const card=document.createElement("div");card.className="meetCard";card.dataset.mid=m.id;card.dataset.wait=bot;const w=document.createElement("div");w.className="small";w.textContent="في انتظار رد "+bot+"…";card.appendChild(w);const body=document.createElement("div");body.className="waitBody";body.style.whiteSpace="pre-wrap";body.textContent=m.content;card.appendChild(body);grid.appendChild(card);continue}}
  if(["بيكاتشو","ميمو","زيكو"].includes(m.sender)){const wait=document.querySelector('[data-wait="'+m.sender+'"]');if(wait){wait.querySelector(".small").textContent="رد "+m.sender;wait.querySelector(".waitBody").textContent=m.content;wait.dataset.mid=m.id;wait.appendChild(replyBtn(m));delete wait.dataset.wait;continue}}
- if(m.meeting===5){const div=document.createElement("div");div.className="msg";div.dataset.mid=m.id;div.style.borderColor="var(--accent)";div.appendChild(replyBtn(m));const seg=m.content.split("\\n\\n— الأجزاء —\\n");const main=document.createElement("div");main.style.whiteSpace="pre-wrap";main.textContent=seg[0];div.appendChild(main);if(seg[1]){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent="الأجزاء الأصلية (دوس للعرض)";det.appendChild(sum);const pb=document.createElement("div");pb.style.whiteSpace="pre-wrap";pb.textContent=seg[1];det.appendChild(pb);div.appendChild(det)}$("list").appendChild(div);continue}
+ if(m.meeting===5||m.meeting===9){const div=document.createElement("div");div.className="msg";div.dataset.mid=m.id;div.style.borderColor="var(--accent)";div.appendChild(replyBtn(m));const seg=m.content.split(m.meeting===9?"\\n\\n— ردود النقاش —\\n":"\\n\\n— الأجزاء —\\n");const main=document.createElement("div");main.style.whiteSpace="pre-wrap";main.textContent=seg[0];div.appendChild(main);if(seg[1]){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent="الأجزاء الأصلية (دوس للعرض)";det.appendChild(sum);const pb=document.createElement("div");pb.style.whiteSpace="pre-wrap";pb.textContent=seg[1];det.appendChild(pb);div.appendChild(det)}$("list").appendChild(div);continue}
  const div=document.createElement("div");div.className="msg";div.dataset.mid=m.id;
  const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";who.style.color={"سامح":"#FF7A1A","بيكاتشو":"#FFD60A","ميمو":"#4CC9F0","بلا كود":"#80ED99","زيكو":"#F72585","Gemini":"#4285F4","Groq":"#F55036","Coder":"#76B900","Qwen":"#615CED","Gemma":"#34A853","GLM":"#7C3AED","Kimi":"#111827","Kilo":"#F97316"}[m.sender]||"inherit";div.appendChild(who);const pb=document.createElement("button");pb.className="ghost pinBtn";pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";pb.onclick=async()=>{await fetch("/team/pin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),id:m.id,pinned:m.pinned?0:1,thread_id:curThread})});m.pinned=m.pinned?0:1;pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";load()};div.appendChild(pb);div.appendChild(replyBtn(m));const qb=quoteBlock(m);if(qb)div.appendChild(qb);
  const fm=m.content.match(/📎 ملف مرفق: (.+?) \\[file:(\\d+)\\]/);
@@ -726,7 +839,7 @@ async function loadNow(){const code=$("code").value.trim();if(!code)return;try{l
  if(rest.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent="محتوى الملف (دوس للعرض)";det.appendChild(sum);det.appendChild(document.createTextNode(rest));div.appendChild(det)}
  else if(rest)div.appendChild(document.createTextNode(rest));
  $("list").appendChild(div);continue}
- if(m.content.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent=m.content.slice(0,220)+"… (دوس لعرض الكل)";det.appendChild(sum);det.appendChild(document.createTextNode(m.content));div.appendChild(det)}else div.appendChild(document.createTextNode(m.content));$("list").appendChild(div);if(m.meeting===1||m.meeting===3){const g=document.createElement("div");g.className="meetGrid";g.id="meet-"+m.id;$("list").appendChild(g)}}if(window.__firstLoad===undefined||window.__nearBottom)$("list").scrollTop=$("list").scrollHeight;window.__firstLoad=false}
+ if(m.content.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent=m.content.slice(0,220)+"… (دوس لعرض الكل)";det.appendChild(sum);det.appendChild(document.createTextNode(m.content));div.appendChild(det)}else div.appendChild(document.createTextNode(m.content));$("list").appendChild(div);if(m.meeting===1||m.meeting===3||m.meeting===7){const g=document.createElement("div");g.className="meetGrid";g.id="meet-"+m.id;$("list").appendChild(g)}}if(window.__firstLoad===undefined||window.__nearBottom)$("list").scrollTop=$("list").scrollHeight;window.__firstLoad=false}
 const PLAT=[["Muse AI","https://claude.ai"],["بلا كود","/"],["Instinct","#"],["Cue","#"],["Gemini","https://gemini.google.com"],["Hark","#"]];
 
 const ONLINE=[["gemini-4-hydrogen","Google Gemini"],["openai/gpt-oss-120b","Groq"],["qwen/qwen3.8-27b","Groq"],["gemini-3.6-flash","Google Gemini"],["gemini-3.1-flash-lite","Google Gemini"],["gemma-4-31b-it","Google Gemma"],["openai/gpt-oss-20b","Groq"],["@cf/google/gemma-4-26b-a4b-it","Cloudflare"],["kilo-auto/free","Kilo"],["google/gemma-4-31b-it:free","OpenRouter"],["z-ai/glm-5.3:free","OpenRouter"],["@cf/moonshotai/kimi-k2.6","Cloudflare"],["nvidia/nemotron-3-ultra-550b-a55b:free","OpenRouter"],["@cf/qwen/qwen2.5-coder-32b-instruct","Cloudflare"],["gemini-3.8-flash","Google Gemini"],["nvidia/nemotron-3.5-super-vl:free","OpenRouter"]];
@@ -759,7 +872,7 @@ document.addEventListener("paste",e=>{if(e.clipboardData&&e.clipboardData.files.
 $("send").onclick=async()=>{if(window.__sending)return;window.__sending=true;$("send").disabled=true;try{await sendNow()}finally{window.__sending=false;$("send").disabled=false}};
 async function sendNow(){const content=$("text").value.trim();if(!content&&!pending.length)return;
  if(!pending.length){const sender=$("sender").value;$("text").value="";const opt=document.createElement("div");opt.className="msg";opt.style.opacity="0.6";const w=document.createElement("span");w.className="who";w.textContent=sender+": ";opt.appendChild(w);opt.appendChild(document.createTextNode(content));$("list").appendChild(opt);$("list").scrollTop=$("list").scrollHeight;$("st").textContent="بيتبعت…";
- const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender,content,thread_id:curThread,quote_to:replyTo?replyTo.id:undefined,meeting:$("meetingMode").checked?[...document.querySelectorAll(".meetSel:checked")].map(c=>c.value):undefined,split:$("splitMode").checked?[...document.querySelectorAll(".splitSel:checked")].map(c=>c.value):undefined})}).catch(()=>null);
+ const r=await fetch("/team/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),sender,content,thread_id:curThread,quote_to:replyTo?replyTo.id:undefined,meeting:$("meetingMode").checked?[...document.querySelectorAll(".meetSel:checked")].map(c=>c.value):undefined,split:$("splitMode").checked?[...document.querySelectorAll(".splitSel:checked")].map(c=>c.value):undefined,discussion:$("discMode").checked?[...document.querySelectorAll(".discSel:checked")].map(c=>c.value):undefined})}).catch(()=>null);
  opt.remove();if(r&&r.ok){clearReply();$("st").textContent="اتحفظت ✅";load()}else{$("text").value=content;$("st").textContent="ما اتبعتتش، شيك على الكود"}return}
  $("text").value="";$("st").textContent="بيترفع…";
  const failed=[];let first=true;
@@ -785,9 +898,9 @@ $("searchBtn").onclick=async()=>{const q=$("search").value.trim();if(!q)return;c
 $("searchClear").onclick=()=>{$("search").value="";$("searchResults").innerHTML=""};
 function buildSel(cls,boxId,key){let saved=null;try{const v=JSON.parse(localStorage.getItem(key));if(Array.isArray(v))saved=v}catch(e){}
  for(const n of ["بيكاتشو","ميمو","زيكو","Groq","Qwen","Gemini","Coder","Gemma","GLM","Kimi","Kilo","بلا كود"]){const l=document.createElement("label");l.style.marginInlineEnd="8px";const c=document.createElement("input");c.type="checkbox";c.className=cls;c.value=n;c.checked=saved?saved.includes(n):true;c.onchange=()=>{try{localStorage.setItem(key,JSON.stringify([...document.querySelectorAll("."+cls+":checked")].map(x=>x.value)))}catch(e){}};l.appendChild(c);l.appendChild(document.createTextNode(" "+(["بيكاتشو","ميمو","زيكو","بلا كود"].includes(n)?n:"@"+n)));$(boxId).appendChild(l)}}
-buildSel("meetSel","meetingModels","teamMeetSel");buildSel("splitSel","splitModels","teamSplitSel");
-function setMode(m){$("meetingMode").checked=m==="meeting";$("splitMode").checked=m==="split";$("meetingRow").style.display=m==="meeting"?"flex":"none";$("splitRow").style.display=m==="split"?"flex":"none";$("modeNormal").classList.toggle("active",m==="normal");$("modeMeeting").classList.toggle("active",m==="meeting");$("modeSplit").classList.toggle("active",m==="split")}
-$("modeNormal").onclick=()=>setMode("normal");$("modeMeeting").onclick=()=>setMode("meeting");$("modeSplit").onclick=()=>setMode("split");setMode("normal");
+buildSel("meetSel","meetingModels","teamMeetSel");buildSel("splitSel","splitModels","teamSplitSel");buildSel("discSel","discModels","teamDiscSel");
+function setMode(m){$("meetingMode").checked=m==="meeting";$("splitMode").checked=m==="split";$("discMode").checked=m==="disc";$("meetingRow").style.display=m==="meeting"?"flex":"none";$("splitRow").style.display=m==="split"?"flex":"none";$("discRow").style.display=m==="disc"?"flex":"none";$("modeNormal").classList.toggle("active",m==="normal");$("modeMeeting").classList.toggle("active",m==="meeting");$("modeSplit").classList.toggle("active",m==="split");$("modeDisc").classList.toggle("active",m==="disc")}
+$("modeNormal").onclick=()=>setMode("normal");$("modeMeeting").onclick=()=>setMode("meeting");$("modeSplit").onclick=()=>setMode("split");$("modeDisc").onclick=()=>setMode("disc");setMode("normal");
 async function loadThreads(){const code=$("code").value.trim();if(!code)return;const r=await fetch("/team/threads",{headers:{"x-team-code":code}}).catch(()=>null);if(!r||!r.ok)return;const d=await r.json();const box=$("threads");box.innerHTML="";
  if(!d.threads.some(t=>t.id===curThread))curThread=1;
  for(const t of d.threads){const d2=document.createElement("div");d2.className="sitem";if(t.id===curThread)d2.style.borderColor="var(--accent)";
@@ -1491,6 +1604,8 @@ async function ensureSchema(env) {
     env.DB.prepare("CREATE TABLE IF NOT EXISTS team_votes (msg_id INTEGER PRIMARY KEY, votes INTEGER)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS team_splits (id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, thread_id INTEGER, task TEXT, participants TEXT, status TEXT, created INTEGER, updated INTEGER)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS team_split_parts (id INTEGER PRIMARY KEY AUTOINCREMENT, split_id INTEGER, assignee TEXT, part TEXT, status TEXT, reply TEXT, task_id INTEGER, created INTEGER, updated INTEGER)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS team_discussions (id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, thread_id INTEGER, question TEXT, participants TEXT, status TEXT, created INTEGER, updated INTEGER)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS team_discussion_replies (id INTEGER PRIMARY KEY AUTOINCREMENT, disc_id INTEGER, assignee TEXT, round INTEGER, status TEXT, reply TEXT, created INTEGER, updated INTEGER)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS media (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT, mid INTEGER, key TEXT, type TEXT, ts INTEGER)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS media_mid ON media (mid)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS media_project ON media (project)"),
