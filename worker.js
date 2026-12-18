@@ -247,8 +247,26 @@ button.ghost{background:var(--surface);color:var(--text);border:1px solid var(--
 .chip{background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:6px 10px}
 .chip button{padding:2px 8px;min-height:0;margin-inline-start:6px}
 #drop{border:1px dashed var(--border);border-radius:12px;padding:10px;color:var(--muted);font-size:13px}
+
+#sidebar{position:fixed;left:0;top:0;bottom:0;width:250px;background:var(--surface);border-right:1px solid var(--border);padding:16px 12px;overflow:auto;z-index:20}
+#sidebar h2{font-size:14px;margin:16px 0 8px;color:var(--accent)}
+#sidebar h2:first-child{margin-top:0}
+.sitem{border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin:6px 0;background:var(--surface2)}
+.sitem b{display:block;font-size:13px;word-break:break-word}
+.sitem .small{display:block}
+.sitem a{color:var(--accent);font-weight:700;text-decoration:none;font-size:13px}
+.sitem button{padding:2px 8px;min-height:0;font-size:12px;margin-top:4px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#1FB866;margin-inline-end:6px}
+#sideToggle{display:none;position:fixed;left:10px;top:10px;z-index:30}
+@media(min-width:821px){body{padding-left:266px}}
+@media(max-width:820px){#sidebar{transform:translateX(-105%);transition:transform .2s}#sidebar.open{transform:none}#sideToggle{display:block}body{padding-top:56px}}
 </style></head>
-<body><h1>غرفة قيادة سامح</h1><div class="sub">بيكاتشو القائد (يوتيوب وحسابات) · ميمو (فيسبوك/إنستجرام) · بلا كود (برمجة/بحث) · زيكو (مساعدة/مراجعة)</div>
+<body><button id="sideToggle" class="ghost">النماذج</button><aside id="sidebar">
+<h2>نماذج أونلاين</h2><div class="small">نماذج بلا كود اللي بترد فعلًا في الغرفة</div><div id="sideOnline"></div>
+<h2>منصات خارجية</h2><div id="sideExternal"></div>
+<h2>محتاج تضيفها</h2><div id="sideNeeded"></div>
+<div class="row"><button id="addModel" class="ghost">إضافة نموذج</button></div>
+</aside><h1>غرفة قيادة سامح</h1><div class="sub">بيكاتشو القائد (يوتيوب وحسابات) · ميمو (فيسبوك/إنستجرام) · بلا كود (برمجة/بحث) · زيكو (مساعدة/مراجعة)</div>
 <div class="bar" id="platforms"></div>
 <div class="row"><button id="copyQ" class="ghost">انسخ السؤال للكل</button><span class="small">المنصات الخارجية لا ترد تلقائيًا داخل الغرفة (لا يوجد API مجاني)؛ الرد التلقائي من الفريق وبلا كود فقط. دوس «تعديل» لضبط رابط حسابك مرة واحدة.</span></div>
 <h2 style="font-size:16px">حالة السوشيال والجروبات</h2><div class="bar" id="social"></div>
@@ -279,9 +297,20 @@ async function load(){const code=$("code").value.trim();if(!code)return;try{loca
  $("list").appendChild(div);continue}
  if(m.content.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent=m.content.slice(0,220)+"… (دوس لعرض الكل)";det.appendChild(sum);det.appendChild(document.createTextNode(m.content));div.appendChild(det)}else div.appendChild(document.createTextNode(m.content));$("list").appendChild(div)}if(window.__firstLoad===undefined||window.__nearBottom)window.scrollTo(0,document.body.scrollHeight);window.__firstLoad=false}
 const PLAT=[["Muse AI","https://claude.ai"],["بلا كود","/"],["Instinct","#"],["Cue","#"],["Gemini","https://gemini.google.com"],["Hark","#"]];
+
+const ONLINE=[["gemini-4-hydrogen","Google Gemini"],["openai/gpt-oss-120b","Groq"],["qwen/qwen3.8-27b","Groq"],["gemini-3.6-flash","Google Gemini"],["gemini-3.1-flash-lite","Google Gemini"],["gemma-4-31b-it","Google Gemma"],["openai/gpt-oss-20b","Groq"],["@cf/google/gemma-4-26b-a4b-it","Cloudflare"],["kilo-auto/free","Kilo"],["google/gemma-4-31b-it:free","OpenRouter"],["z-ai/glm-5.3:free","OpenRouter"],["@cf/moonshotai/kimi-k2.6","Cloudflare"],["nvidia/nemotron-3-ultra-550b-a55b:free","OpenRouter"],["@cf/qwen/qwen2.5-coder-32b-instruct","Cloudflare"],["gemini-3.8-flash","Google Gemini"],["nvidia/nemotron-3.5-super-vl:free","OpenRouter"]];
+function customModels(){try{return JSON.parse(localStorage.getItem("customModels"))||[]}catch(e){return[]}}
+function sideItem(name,sub,url,editName,delIdx){const d=document.createElement("div");d.className="sitem";const b=document.createElement("b");b.textContent=name;d.appendChild(b);if(sub){const sm=document.createElement("span");sm.className="small";sm.textContent=sub;d.appendChild(sm)}if(url&&url!=="#"){const a=document.createElement("a");a.textContent="افتح في تبويب جديد";a.href=url;a.target="_blank";a.rel="noopener";d.appendChild(a)}if(editName){const e=document.createElement("button");e.className="ghost";e.textContent="تعديل الرابط";e.onclick=()=>{const v=prompt("رابط "+editName,url==="#"?"":url);if(v!==null){const m=platLinks();m[editName]=v.trim()||"#";try{localStorage.setItem("platLinks",JSON.stringify(m))}catch(x){}renderPlat()}};d.appendChild(document.createTextNode(" "));d.appendChild(e)}if(delIdx!==undefined){const del=document.createElement("button");del.className="ghost";del.textContent="حذف";del.onclick=()=>{const m=customModels();m.splice(delIdx,1);try{localStorage.setItem("customModels",JSON.stringify(m))}catch(x){}renderSidebar()};d.appendChild(document.createTextNode(" "));d.appendChild(del)}return d}
+function renderSidebar(){const on=$("sideOnline");if(!on)return;on.innerHTML="";for(const [name,prov] of ONLINE){const d=sideItem(name,prov,null);const dot=document.createElement("span");dot.className="dot";d.querySelector("b").prepend(dot);on.appendChild(d)}
+const saved=platLinks();const ex=$("sideExternal");ex.innerHTML="";const nd=$("sideNeeded");nd.innerHTML="";
+for(const [name,def] of PLAT){if(name==="بلا كود")continue;const url=saved[name]||def;ex.appendChild(sideItem(name,url==="#"?"لسه محتاج رابط حسابك":"منصة خارجية — افتح وانسخ السؤال",url,name));if(url==="#")nd.appendChild(sideItem(name,"محتاج تضيف رابط حسابك",url,name))}
+customModels().forEach((c,i)=>{ex.appendChild(sideItem(c.name,"نموذج مضاف منك",c.url,null,i))});
+if(!nd.children.length)nd.innerHTML="<span class=small>كله متظبط، مفيش حاجة ناقصة.</span>"}
+$("addModel").onclick=()=>{const name=prompt("اسم النموذج أو المنصة");if(!name)return;const url=prompt("الرابط");if(!url)return;const m=customModels();m.push({name:name.trim(),url:url.trim()});try{localStorage.setItem("customModels",JSON.stringify(m))}catch(e){}renderSidebar()};
+$("sideToggle").onclick=()=>{$("sidebar").classList.toggle("open")};
 function platLinks(){try{return JSON.parse(localStorage.getItem("platLinks"))||{}}catch(e){return{}}}
-function renderPlat(){const saved=platLinks();$("platforms").innerHTML="";for(const [name,def] of PLAT){const url=saved[name]||def;const d=document.createElement("div");d.className="pcard";const b=document.createElement("b");b.textContent=name;d.appendChild(b);const a=document.createElement("a");a.textContent="افتح في تبويب جديد";a.href=url;a.target="_blank";a.rel="noopener";d.appendChild(a);const e=document.createElement("button");e.className="ghost";e.textContent="تعديل الرابط";e.onclick=()=>{const v=prompt("رابط "+name,url==="#"?"":url);if(v!==null){const m=platLinks();m[name]=v.trim()||"#";try{localStorage.setItem("platLinks",JSON.stringify(m))}catch(x){}renderPlat()}};d.appendChild(document.createTextNode(" "));d.appendChild(e);$("platforms").appendChild(d)}}
-renderPlat();
+function renderPlat(){const saved=platLinks();$("platforms").innerHTML="";for(const [name,def] of PLAT){const url=saved[name]||def;const d=document.createElement("div");d.className="pcard";const b=document.createElement("b");b.textContent=name;d.appendChild(b);const a=document.createElement("a");a.textContent="افتح في تبويب جديد";a.href=url;a.target="_blank";a.rel="noopener";d.appendChild(a);const e=document.createElement("button");e.className="ghost";e.textContent="تعديل الرابط";e.onclick=()=>{const v=prompt("رابط "+name,url==="#"?"":url);if(v!==null){const m=platLinks();m[name]=v.trim()||"#";try{localStorage.setItem("platLinks",JSON.stringify(m))}catch(x){}renderPlat()}};d.appendChild(document.createTextNode(" "));d.appendChild(e);$("platforms").appendChild(d)}if(typeof renderSidebar==="function")renderSidebar()}
+renderPlat();renderSidebar();
 $("copyQ").onclick=async()=>{const t=$("text").value.trim();if(!t){$("st").textContent="اكتب السؤال الأول";return}await navigator.clipboard.writeText(t);$("st").textContent="اتنسخ السؤال، الصقه في أي منصة ✅"};
 function socialCards(){try{return JSON.parse(localStorage.getItem("socialCards"))||[]}catch(e){return[]}}
 function renderSocial(){const cards=socialCards();$("social").innerHTML=cards.length?"":"<span class=small>لا بطاقات بعد — ميمو يضيف أول حالة.</span>";cards.forEach((c,i)=>{const d=document.createElement("div");d.className="scard";d.textContent=c.name+" · "+c.status+" · "+c.date+" · الجاي: "+c.next+" ";if(c.link){const a=document.createElement("a");a.href=c.link;a.target="_blank";a.rel="noopener";a.textContent="الرابط";a.style.color="var(--accent)";d.appendChild(a)}const del=document.createElement("button");del.className="ghost";del.textContent="حذف";del.onclick=()=>{const m=socialCards();m.splice(i,1);try{localStorage.setItem("socialCards",JSON.stringify(m))}catch(x){}renderSocial()};d.appendChild(document.createTextNode(" "));d.appendChild(del);$("social").appendChild(d)})}
