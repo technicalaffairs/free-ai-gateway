@@ -231,7 +231,8 @@ async function teamList(request, env, url, ctx) {
   const pinned = (await env.DB.prepare("SELECT id, sender, content, ts FROM team_messages WHERE pinned = 1 AND COALESCE(thread_id, 1) = ? ORDER BY id DESC LIMIT 20").bind(threadId).all()).results;
   const status = (await env.DB.prepare("SELECT sender, ok, latency, ts FROM team_model_status").all()).results;
   const votes = (await env.DB.prepare("SELECT msg_id, votes FROM team_votes").all()).results;
-  return json({ messages: results, roles: TEAM_ROLES, pinned, status, votes, thread_id: threadId });
+  const activity = (await env.DB.prepare("SELECT sender, status, ts FROM team_pending WHERE COALESCE(thread_id, 1) = ? ORDER BY id ASC LIMIT 20").bind(threadId).all().catch(() => ({ results: [] }))).results;
+  return json({ messages: results, roles: TEAM_ROLES, pinned, status, votes, activity, thread_id: threadId });
 }
 async function teamPost(request, env, ctx) {
   const body = await request.json().catch(() => null);
@@ -243,7 +244,7 @@ async function teamPost(request, env, ctx) {
   const participant = x => TEAM_MODELS.some(m => m.sender === x) || x === "بلا كود" || TEAM_BOTS.includes(x);
   const meetingList = Array.isArray(body.meeting) ? [...new Set(body.meeting.filter(participant))].slice(0, 12) : [];
   const splitList = Array.isArray(body.split) ? [...new Set(body.split.filter(participant))].slice(0, 12) : [];
-  const discList = Array.isArray(body.discussion) ? [...new Set(body.discussion.filter(participant))].slice(0, 12) : [];
+  let discList = Array.isArray(body.discussion) ? [...new Set(body.discussion.filter(participant))].slice(0, 12) : [];
   const canLead = sender === "سامح" || sender === "بيكاتشو";
   // Discussion is the default/normal mode, but naming ONE model with @Tag
   // means talk to it directly — no rounds. Unchecking everyone also sends
@@ -252,6 +253,20 @@ async function teamPost(request, env, ctx) {
   const isDisc = discList.length >= 1 && canLead && atMentions.length !== 1;
   const isSplit = !isDisc && splitList.length >= 1 && canLead;
   const isMeeting = !isDisc && !isSplit && meetingList.length >= 1 && canLead;
+  // Coordinator (phase 1): discussion with >3 models -> best 3 by specialty
+  // keywords; bots and بلا كود selected stay. Meeting/split/@mention unchanged.
+  let coordNote = null;
+  if (isDisc) {
+    const models = discList.filter(x => TEAM_MODELS.some(m => m.sender === x));
+    if (models.length > 3) {
+      const KW = { Coder: /كود|برمج|خطأ|bug|code|debug/i, GLM: /نقد|مراجع|عيوب|نشر/i, Qwen: /عربي|ترجم|صياغ/i, Gemma: /شرح بسيط|مبتدئ|يعني ايه|يعني إيه/i, Hy4: /طويل|ملف|تحليل عميق/i, Kimi: /طويل|ملف|مستند/i, Kilo: /أفكار|افكار|عنوان|تسويق/i, Groq: /سرعة|سريع|ملخص قصير|نقط/i, Gemini: /خطة|قرار|مقارن|تحليل/i };
+      const scored = models.map((x, i) => ({ x, i, score: (KW[x] && KW[x].test(content) ? 2 : 0) + (x === "Gemini" ? 1 : 0) }))
+        .sort((a, b) => b.score - a.score || a.i - b.i);
+      const chosen = scored.slice(0, 3).map(o => o.x);
+      discList = discList.filter(x => !models.includes(x) || chosen.includes(x));
+      coordNote = "🎯 المنسّق اختار أنسب 3 للرد حسب التخصص: " + chosen.map(x => "@" + x).join("، ") + " — الباقي يسكت أو يضيف جديد بس.";
+    }
+  }
   const threadId = await teamThreadId(env, body.thread_id);
   // Reply-to (quote): separate from reply_to, which links meeting/split cards
   // to their question. Validated to exist in the same thread.
@@ -279,6 +294,7 @@ async function teamPost(request, env, ctx) {
       await env.DB.prepare("INSERT INTO team_discussion_replies (disc_id, assignee, round, status, created, updated) VALUES (?, ?, 1, ?, ?, ?)").bind(discId, x, TEAM_BOTS.includes(x) ? "منتظر رد" : "شغال", Date.now(), Date.now()).run();
     }
     await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting, thread_id) VALUES ('بيكاتشو', ?, ?, ?, 8, ?)").bind("💬 بدأ النقاش — الجولة 1: كل مشارك يقول رأيه باختصار، وبعدها جولة 2 للنقد والاقتراح على كلام بعض، وفي الآخر خلاصة واحدة.", Date.now(), id, threadId).run();
+    if (coordNote) await env.DB.prepare("INSERT INTO team_messages (sender, content, ts, reply_to, meeting, thread_id) VALUES ('بيكاتشو', ?, ?, ?, 8, ?)").bind(coordNote, Date.now(), id, threadId).run();
   }
   if (isSplit) {
     const sins = await env.DB.prepare("INSERT INTO team_splits (msg_id, thread_id, task, participants, status, created, updated) VALUES (?, ?, ?, ?, 'تخطيط', ?, ?)").bind(id, threadId, content, JSON.stringify(splitList), Date.now(), Date.now()).run();
@@ -799,7 +815,8 @@ main{display:flex;flex-direction:column;height:calc(100dvh - 32px);min-height:0}
 </div><div id="miniHeader" class="row" style="display:none;justify-content:space-between"><b>غرفة قيادة سامح <span class="small" id="whoAm"></span></b><button id="logout" class="ghost" style="padding:4px 10px;min-height:0;font-size:12px">تغيير الكود / خروج</button></div>
 <div class="row"><input id="search" placeholder="ابحث في الشات والملفات…" style="flex:1"><button id="searchBtn" class="ghost">بحث</button><button id="searchClear" class="ghost">مسح</button></div>
 </header><div id="searchResults"></div>
-<div id="pinnedBox"><b>📌 المثبتة</b><div id="pinnedList"></div></div>
+<div id="pinnedBox"><b>📌 قرار مثبت</b><div id="pinnedList"></div></div>
+<div id="activityLine" class="small" style="display:none;padding:4px 10px;opacity:.85"></div>
 <div id="list"></div>
 <div id="composer"><div class="row" style="justify-content:flex-start"><button id="partToggle" type="button" class="ghost" style="padding:2px 12px;min-height:0;font-size:13px" title="طي/فتح قائمة المشاركين">▾ المشاركين</button></div><div class="row" id="meetingRow" style="display:none"><input type="checkbox" id="meetingMode" style="display:none"><b>اجتماع — اختار المشاركين:</b><span id="meetingModels"></span></div><div class="row" id="splitRow" style="display:none"><input type="checkbox" id="splitMode" style="display:none"><b>🧩 مهمة مقسمة — اختار المشاركين:</b><span id="splitModels"></span></div><div class="row" id="discRow" style="display:none"><input type="checkbox" id="discMode" style="display:none"><b>💬 نقاش (الوضع العادي) جولتين — اختار المشاركين، أو نادي نموذج واحد بـ @Tag يرد لوحده، أو شيل كل العلامات لرسالة عادية:</b><span id="discModels"></span></div>
 <div id="replyBar"><span class="qtext" id="replyBarText"></span><button id="replyCancel" class="ghost" style="padding:2px 10px;min-height:0;font-size:12px">إلغاء الرد ✕</button></div>
@@ -829,7 +846,7 @@ function quoteBlock(m){if(!m.quote_to||!m.q_sender)return null;const q=document.
 async function load(){if(window.__loading){window.__loadQueued=true;return}window.__loading=true;try{await loadNow()}finally{window.__loading=false;if(window.__loadQueued){window.__loadQueued=false;load()}}}
 async function loadNow(){const code=$("code").value.trim();if(!code)return;try{localStorage.setItem("teamCode",code)}catch(e){}
  const r=await fetch("/team/messages?after="+last+"&thread="+curThread,{headers:{"x-team-code":code}});if(!r.ok){window.__loggedIn=false;setLoggedIn(false);$("st").textContent="الكود غلط أو الاتصال فشل ("+r.status+")";return}if(!window.__loggedIn){window.__loggedIn=true;setLoggedIn(true)}
- const d=await r.json();try{renderPinned(d.pinned||[])}catch(e){console.error(e)}try{renderStatus(d.status||[])}catch(e){console.error(e)}window.__votes={};for(const v of (d.votes||[]))window.__votes[v.msg_id]=v.votes;
+ const d=await r.json();try{renderPinned(d.pinned||[])}catch(e){console.error(e)}try{renderActivity(d.activity||[])}catch(e){console.error(e)}try{renderStatus(d.status||[])}catch(e){console.error(e)}window.__votes={};for(const v of (d.votes||[]))window.__votes[v.msg_id]=v.votes;
  for(const m of d.messages){last=Math.max(last,m.id);if($("list").querySelector('[data-mid="'+m.id+'"]'))continue;
  if((m.meeting===2||m.meeting===4||m.meeting===8)&&m.reply_to){const grid=document.getElementById("meet-"+m.reply_to);if(grid){const card=document.createElement("div");card.className="meetCard";card.dataset.mid=m.id;card.appendChild(cardHead(m.sender,(m.meeting===4?"جزء ":m.meeting===8?"نقاش ":"رد ")+m.sender));const body=document.createElement("div");body.style.whiteSpace="pre-wrap";body.textContent=m.content;card.appendChild(body);if(m.meeting===2){const vb=document.createElement("button");vb.className="ghost";vb.textContent="صوّت ("+(window.__votes[m.id]||0)+")";vb.onclick=async()=>{const vr=await fetch("/team/vote",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),msg_id:m.id})});const vd=await vr.json().catch(()=>({}));vb.textContent="صوّت ("+(vd.votes||0)+")"};card.appendChild(vb)}card.appendChild(replyBtn(m));grid.appendChild(card);continue}}
  if(m.meeting===6&&m.reply_to){const grid=document.getElementById("meet-"+m.reply_to);const bot=["بيكاتشو","ميمو","زيكو"].find(b=>m.content.includes(b));if(grid&&bot){const card=document.createElement("div");card.className="meetCard";card.dataset.mid=m.id;card.dataset.wait=bot;card.appendChild(cardHead(bot,"في انتظار رد "+bot+"…"));const body=document.createElement("div");body.className="waitBody";body.style.whiteSpace="pre-wrap";body.textContent=m.content;card.appendChild(body);grid.appendChild(card);continue}}
@@ -898,7 +915,8 @@ function selected(){return[...document.querySelectorAll(".sel:checked")].map(c=>
 try{if(localStorage.getItem("teamTheme")==="light")document.body.classList.add("light")}catch(e){}
 $("theme").onclick=()=>{document.body.classList.toggle("light");try{localStorage.setItem("teamTheme",document.body.classList.contains("light")?"light":"dark")}catch(e){}};
 window.__nearBottom=true;$("list").addEventListener("scroll",()=>{const l=$("list");window.__nearBottom=(l.scrollTop+l.clientHeight>l.scrollHeight-160)});
-function renderPinned(list){const box=$("pinnedBox");if(!list.length){box.style.display="none";return}box.style.display="block";$("pinnedList").innerHTML="";for(const m of list){const d=document.createElement("div");d.className="small";d.appendChild(avaEl(m.sender));d.appendChild(document.createTextNode(m.sender+": "+m.content.slice(0,200)));$("pinnedList").appendChild(d)}}
+function renderActivity(list){const el=$("activityLine");if(!el)return;const seen={};const parts=[];for(const a of list){if(seen[a.sender])continue;seen[a.sender]=1;parts.push(a.sender+(a.status==="running"?" بيفكر وبيكتب…":" بيقرا…"))}if(!parts.length){el.style.display="none";el.textContent="";return}el.style.display="block";el.textContent="⏳ "+parts.join(" · ")}
+function renderPinned(list){const box=$("pinnedBox");if(!list.length){box.style.display="none";return}box.style.display="block";$("pinnedList").innerHTML="";const top=list[0];const d=document.createElement("div");d.appendChild(avaEl(top.sender));const b=document.createElement("b");b.textContent=top.sender+": ";d.appendChild(b);d.appendChild(document.createTextNode(top.content.slice(0,400)));$("pinnedList").appendChild(d);if(list.length>1){const det=document.createElement("details");const sum=document.createElement("summary");sum.className="small";sum.textContent="قرارات مثبتة أقدم ("+(list.length-1)+")";det.appendChild(sum);for(const m of list.slice(1)){const dd=document.createElement("div");dd.className="small";dd.appendChild(avaEl(m.sender));dd.appendChild(document.createTextNode(m.sender+": "+m.content.slice(0,200)));det.appendChild(dd)}$("pinnedList").appendChild(det)}}
 function ago(ts){const s=Math.max(0,Math.round((Date.now()-ts)/1000));if(s<60)return "من "+s+" ث";if(s<3600)return "من "+Math.round(s/60)+" د";return "من "+Math.round(s/3600)+" س"}
 function renderStatus(list){for(const st of list){const el=document.getElementById("mstat-"+st.sender);if(el)el.textContent=(st.ok?"🟢 شغال":"🟠 مشغول")+" · آخر رد "+ago(st.ts)+" · "+(st.latency/1000).toFixed(1)+" ث"}}
 async function loadTasks(){const code=$("code").value.trim();if(!code)return;const r=await fetch("/team/tasks",{headers:{"x-team-code":code}}).catch(()=>null);if(!r||!r.ok)return;const d=await r.json();const box=$("tasks");box.innerHTML=d.tasks.length?"":"<span class=small>لا مهام بعد.</span>";
