@@ -108,6 +108,7 @@ export default {
       if (url.pathname === "/team/search" && request.method === "GET") return await teamSearch(request, env, url);
       if (url.pathname === "/team/pin" && request.method === "POST") return await teamPin(request, env);
       if (url.pathname === "/team/vote" && request.method === "POST") return await teamVote(request, env);
+      if (url.pathname === "/team/react" && request.method === "POST") return await teamReact(request, env);
 
       if (!authorised(request, env)) return json({ error: "Wrong or missing gateway key" }, 401);
 
@@ -232,7 +233,9 @@ async function teamList(request, env, url, ctx) {
   const status = (await env.DB.prepare("SELECT sender, ok, latency, ts FROM team_model_status").all()).results;
   const votes = (await env.DB.prepare("SELECT msg_id, votes FROM team_votes").all()).results;
   const activity = (await env.DB.prepare("SELECT sender, status, ts FROM team_pending WHERE COALESCE(thread_id, 1) = ? ORDER BY id ASC LIMIT 20").bind(threadId).all().catch(() => ({ results: [] }))).results;
-  return json({ messages: results, roles: TEAM_ROLES, pinned, status, votes, activity, thread_id: threadId });
+  const reactions = (await env.DB.prepare("SELECT msg_id, sender, emoji FROM team_reactions").all().catch(() => ({ results: [] }))).results;
+  const lastSeen = (await env.DB.prepare("SELECT sender, MAX(ts) AS ts FROM team_messages GROUP BY sender").all().catch(() => ({ results: [] }))).results;
+  return json({ messages: results, roles: TEAM_ROLES, pinned, status, votes, activity, reactions, lastSeen, thread_id: threadId });
 }
 async function teamPost(request, env, ctx) {
   const body = await request.json().catch(() => null);
@@ -707,6 +710,20 @@ async function teamVote(request, env) {
   const row = await env.DB.prepare("SELECT votes FROM team_votes WHERE msg_id = ?").bind(id).first();
   return json({ ok: true, votes: row ? row.votes : 1 });
 }
+async function teamReact(request, env) {
+  const body = await request.json().catch(() => null);
+  if (!body || !(await teamAuthed(request, body))) return json({ error: "bad team code" }, 401);
+  await ensureSchema(env);
+  const id = Number(body.msg_id);
+  const sender = String(body.sender || "سامح").trim();
+  const emoji = String(body.emoji || "");
+  if (!id || !TEAM_ROLES[sender] || !["👍", "🤔", "💡"].includes(emoji)) return json({ error: "bad reaction" }, 400);
+  const existing = await env.DB.prepare("SELECT msg_id FROM team_reactions WHERE msg_id = ? AND sender = ? AND emoji = ?").bind(id, sender, emoji).first();
+  if (existing) await env.DB.prepare("DELETE FROM team_reactions WHERE msg_id = ? AND sender = ? AND emoji = ?").bind(id, sender, emoji).run();
+  else await env.DB.prepare("INSERT INTO team_reactions (msg_id, sender, emoji, ts) VALUES (?, ?, ?, ?)").bind(id, sender, emoji, Date.now()).run();
+  const rows = (await env.DB.prepare("SELECT sender, emoji FROM team_reactions WHERE msg_id = ?").bind(id).all()).results;
+  return json({ ok: true, reactions: rows });
+}
 const TEAM_PAGE = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>غرفة قيادة سامح — بلا كود</title>
 <style>
 :root{--bg:#0A1228;--surface:#0F1B3D;--surface2:#142348;--border:#22336A;--text:#F5F6FA;--muted:#A8B4D8;--accent:#FF7A1A;--on-accent:#1A1206}
@@ -715,7 +732,16 @@ body.light{--bg:#F6F7FB;--surface:#FFFFFF;--surface2:#EEF1F8;--border:#D8DEEC;--
 body{font-family:"IBM Plex Sans Arabic","Segoe UI",Tahoma,system-ui,sans-serif;background:var(--bg);color:var(--text);margin:0;padding:16px;line-height:1.6}
 h1{font-size:20px;font-weight:700;margin:0 0 4px}
 .sub{color:var(--muted);font-size:13px;margin-bottom:12px}
-.msg{background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:12px 16px;margin:8px 0;white-space:pre-wrap}
+.msg{background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:14px 18px;margin:10px 0;white-space:pre-wrap;line-height:1.65}
+.who{display:inline-block;padding:1px 10px;border:1px solid var(--border);border-radius:999px;background:var(--surface);margin-inline-end:6px}
+#presenceBar{display:flex;gap:6px;flex-wrap:wrap;padding:6px 2px;flex:0 0 auto}
+.pres{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border);border-radius:999px;padding:2px 10px;font-size:12px;background:var(--surface);color:var(--muted)}
+.pres .pdot{width:8px;height:8px;border-radius:50%;background:#8A93A8}
+.pres.on{color:var(--text)}
+.pres.on .pdot{background:#1FB866}
+.reactBar{display:flex;gap:6px;margin-top:8px}
+.reactBtn{padding:1px 10px;min-height:0;font-size:13px;border-radius:999px}
+.reactBtn.mine{border-color:var(--accent);color:var(--accent);font-weight:700}
 .who{font-weight:700}
 .msgAva{flex:0 0 30px;width:30px;height:30px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:14px;color:#10182E;vertical-align:middle;margin-inline-end:8px}
 .cardHead{display:flex;align-items:center;margin-bottom:6px}
@@ -815,7 +841,8 @@ main{display:flex;flex-direction:column;height:calc(100dvh - 32px);min-height:0}
 </div><div id="miniHeader" class="row" style="display:none;justify-content:space-between"><b>غرفة قيادة سامح <span class="small" id="whoAm"></span></b><button id="logout" class="ghost" style="padding:4px 10px;min-height:0;font-size:12px">تغيير الكود / خروج</button></div>
 <div class="row"><input id="search" placeholder="ابحث في الشات والملفات…" style="flex:1"><button id="searchBtn" class="ghost">بحث</button><button id="searchClear" class="ghost">مسح</button></div>
 </header><div id="searchResults"></div>
-<div id="pinnedBox"><b>📌 قرار مثبت</b><div id="pinnedList"></div></div>
+<div id="presenceBar" title="النقطة الخضراء = نشاط حديث (رسالة أو رد قريب)، مش اتصال مباشر"></div>
+<div id="pinnedBox"><b>📌 قرار مثبت</b> <input id="pinnedSearch" placeholder="ابحث في القرارات المثبتة…" style="padding:4px 10px;min-height:0;font-size:13px"><div id="pinnedList"></div></div>
 <div id="activityLine" class="small" style="display:none;padding:4px 10px;opacity:.85"></div>
 <div id="list"></div>
 <div id="composer"><div class="row" style="justify-content:flex-start"><button id="partToggle" type="button" class="ghost" style="padding:2px 12px;min-height:0;font-size:13px" title="طي/فتح قائمة المشاركين">▾ المشاركين</button></div><div class="row" id="meetingRow" style="display:none"><input type="checkbox" id="meetingMode" style="display:none"><b>اجتماع — اختار المشاركين:</b><span id="meetingModels"></span></div><div class="row" id="splitRow" style="display:none"><input type="checkbox" id="splitMode" style="display:none"><b>🧩 مهمة مقسمة — اختار المشاركين:</b><span id="splitModels"></span></div><div class="row" id="discRow" style="display:none"><input type="checkbox" id="discMode" style="display:none"><b>💬 نقاش (الوضع العادي) جولتين — اختار المشاركين، أو نادي نموذج واحد بـ @Tag يرد لوحده، أو شيل كل العلامات لرسالة عادية:</b><span id="discModels"></span></div>
@@ -838,22 +865,23 @@ let replyTo=null;
 function clearReply(){replyTo=null;$("replyBar").style.display="none"}
 function setReply(m){replyTo={id:m.id,sender:m.sender,excerpt:String(m.content||"").slice(0,160)};$("replyBarText").textContent="↩ رد على "+m.sender+": "+replyTo.excerpt;$("replyBar").style.display="flex";$("text").focus()}
 $("replyCancel").onclick=clearReply;
+try{$("pinnedSearch").oninput=()=>renderPinned(window.__pinnedAll||[])}catch(e){}
 function replyBtn(m){const b=document.createElement("button");b.className="ghost replyBtn";b.textContent="↩ رد";b.title="رد على الرسالة دي";b.onclick=()=>setReply(m);return b}
-const AVA={"سامح":["#FF7A1A","س"],"بيكاتشو":["#FFD60A","ب"],"ميمو":["#4CC9F0","م"],"زيكو":["#F72585","ز"],"بلا كود":["#80ED99","ب"],"Gemini":["#4285F4","G"],"Groq":["#F55036","G"],"Coder":["#76B900","C"],"Qwen":["#615CED","Q"],"Gemma":["#34A853","G"],"GLM":["#7C3AED","G"],"Kimi":["#111827","K","#fff"],"Kilo":["#F97316","K"]};
+const AVA={"سامح":["#FF7A1A","س"],"بيكاتشو":["#FFD60A","ب"],"ميمو":["#4CC9F0","م"],"زيكو":["#F72585","ز"],"بلا كود":["#80ED99","ب"],"Gemini":["#4285F4","G"],"Groq":["#F55036","G"],"Coder":["#76B900","C"],"Qwen":["#615CED","Q"],"Gemma":["#34A853","G"],"GLM":["#7C3AED","G"],"Kimi":["#111827","K","#fff"],"Kilo":["#F97316","K"],"Hy4":["#0EA5E9","H"]};
 function avaEl(sender){const a=AVA[sender]||["#A8B4D8",String(sender||"?").slice(0,1)];const el=document.createElement("span");el.className="msgAva";el.style.background=a[0];if(a[2])el.style.color=a[2];el.textContent=a[1];el.title=sender;return el}
 function cardHead(sender,label){const w=document.createElement("div");w.className="cardHead";w.appendChild(avaEl(sender));const t=document.createElement("span");t.className="small";t.textContent=label;w.appendChild(t);return w}
 function quoteBlock(m){if(!m.quote_to||!m.q_sender)return null;const q=document.createElement("div");q.className="quote";q.title="دوس تروح للرسالة الأصلية";const b=document.createElement("b");b.textContent="↩ "+m.q_sender+": ";q.appendChild(b);q.appendChild(document.createTextNode(String(m.q_content||"").slice(0,220)));q.onclick=()=>{const el=document.querySelector('[data-mid="'+m.quote_to+'"]');if(el){el.scrollIntoView({behavior:"smooth",block:"center"});const old=el.style.outline;el.style.outline="2px solid var(--accent)";setTimeout(()=>{el.style.outline=old},1600)}else $("st").textContent="الرسالة الأصلية مش ظاهرة في الشات الحالي"};return q}
 async function load(){if(window.__loading){window.__loadQueued=true;return}window.__loading=true;try{await loadNow()}finally{window.__loading=false;if(window.__loadQueued){window.__loadQueued=false;load()}}}
 async function loadNow(){const code=$("code").value.trim();if(!code)return;try{localStorage.setItem("teamCode",code)}catch(e){}
  const r=await fetch("/team/messages?after="+last+"&thread="+curThread,{headers:{"x-team-code":code}});if(!r.ok){window.__loggedIn=false;setLoggedIn(false);$("st").textContent="الكود غلط أو الاتصال فشل ("+r.status+")";return}if(!window.__loggedIn){window.__loggedIn=true;setLoggedIn(true)}
- const d=await r.json();try{renderPinned(d.pinned||[])}catch(e){console.error(e)}try{renderActivity(d.activity||[])}catch(e){console.error(e)}try{renderStatus(d.status||[])}catch(e){console.error(e)}window.__votes={};for(const v of (d.votes||[]))window.__votes[v.msg_id]=v.votes;
+ const d=await r.json();try{renderPinned(d.pinned||[])}catch(e){console.error(e)}try{renderActivity(d.activity||[])}catch(e){console.error(e)}try{renderPresence(d.status||[],d.activity||[],d.lastSeen||[])}catch(e){console.error(e)}window.__reactions={};for(const r of (d.reactions||[])){(window.__reactions[r.msg_id]=window.__reactions[r.msg_id]||[]).push(r)}try{refreshReactions()}catch(e){console.error(e)}try{renderStatus(d.status||[])}catch(e){console.error(e)}window.__votes={};for(const v of (d.votes||[]))window.__votes[v.msg_id]=v.votes;
  for(const m of d.messages){last=Math.max(last,m.id);if($("list").querySelector('[data-mid="'+m.id+'"]'))continue;
  if((m.meeting===2||m.meeting===4||m.meeting===8)&&m.reply_to){const grid=document.getElementById("meet-"+m.reply_to);if(grid){const card=document.createElement("div");card.className="meetCard";card.dataset.mid=m.id;card.appendChild(cardHead(m.sender,(m.meeting===4?"جزء ":m.meeting===8?"نقاش ":"رد ")+m.sender));const body=document.createElement("div");body.style.whiteSpace="pre-wrap";body.textContent=m.content;card.appendChild(body);if(m.meeting===2){const vb=document.createElement("button");vb.className="ghost";vb.textContent="صوّت ("+(window.__votes[m.id]||0)+")";vb.onclick=async()=>{const vr=await fetch("/team/vote",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),msg_id:m.id})});const vd=await vr.json().catch(()=>({}));vb.textContent="صوّت ("+(vd.votes||0)+")"};card.appendChild(vb)}card.appendChild(replyBtn(m));grid.appendChild(card);continue}}
  if(m.meeting===6&&m.reply_to){const grid=document.getElementById("meet-"+m.reply_to);const bot=["بيكاتشو","ميمو","زيكو"].find(b=>m.content.includes(b));if(grid&&bot){const card=document.createElement("div");card.className="meetCard";card.dataset.mid=m.id;card.dataset.wait=bot;card.appendChild(cardHead(bot,"في انتظار رد "+bot+"…"));const body=document.createElement("div");body.className="waitBody";body.style.whiteSpace="pre-wrap";body.textContent=m.content;card.appendChild(body);grid.appendChild(card);continue}}
  if(["بيكاتشو","ميمو","زيكو"].includes(m.sender)){const wait=document.querySelector('[data-wait="'+m.sender+'"]');if(wait){wait.querySelector(".small").textContent="رد "+m.sender;wait.querySelector(".waitBody").textContent=m.content;wait.dataset.mid=m.id;wait.appendChild(replyBtn(m));delete wait.dataset.wait;continue}}
  if(m.meeting===5||m.meeting===9){const div=document.createElement("div");div.className="msg";div.dataset.mid=m.id;div.style.borderColor="var(--accent)";div.appendChild(avaEl(m.sender));const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";div.appendChild(who);div.appendChild(replyBtn(m));const seg=m.content.split(m.meeting===9?"\\n\\n— ردود النقاش —\\n":"\\n\\n— الأجزاء —\\n");const main=document.createElement("div");main.style.whiteSpace="pre-wrap";main.textContent=seg[0];div.appendChild(main);if(seg[1]){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent="الأجزاء الأصلية (دوس للعرض)";det.appendChild(sum);const pb=document.createElement("div");pb.style.whiteSpace="pre-wrap";pb.textContent=seg[1];det.appendChild(pb);div.appendChild(det)}$("list").appendChild(div);continue}
  const div=document.createElement("div");div.className="msg";div.dataset.mid=m.id;
- const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(avaEl(m.sender));div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";who.style.color={"سامح":"#FF7A1A","بيكاتشو":"#FFD60A","ميمو":"#4CC9F0","بلا كود":"#80ED99","زيكو":"#F72585","Gemini":"#4285F4","Groq":"#F55036","Coder":"#76B900","Qwen":"#615CED","Gemma":"#34A853","GLM":"#7C3AED","Kimi":"#111827","Kilo":"#F97316","Hy4":"#0EA5E9"}[m.sender]||"inherit";div.appendChild(who);const pb=document.createElement("button");pb.className="ghost pinBtn";pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";pb.onclick=async()=>{await fetch("/team/pin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),id:m.id,pinned:m.pinned?0:1,thread_id:curThread})});m.pinned=m.pinned?0:1;pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";load()};div.appendChild(pb);div.appendChild(replyBtn(m));const qb=quoteBlock(m);if(qb)div.appendChild(qb);
+ const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(avaEl(m.sender));div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";who.style.color={"سامح":"#FF7A1A","بيكاتشو":"#FFD60A","ميمو":"#4CC9F0","بلا كود":"#80ED99","زيكو":"#F72585","Gemini":"#4285F4","Groq":"#F55036","Coder":"#76B900","Qwen":"#615CED","Gemma":"#34A853","GLM":"#7C3AED","Kimi":"#111827","Kilo":"#F97316","Hy4":"#0EA5E9"}[m.sender]||"inherit";div.appendChild(who);const pb=document.createElement("button");pb.className="ghost pinBtn";pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";pb.onclick=async()=>{await fetch("/team/pin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),id:m.id,pinned:m.pinned?0:1,thread_id:curThread})});m.pinned=m.pinned?0:1;pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";load()};div.appendChild(pb);div.appendChild(replyBtn(m));const qb=quoteBlock(m);if(qb)div.appendChild(qb);div.appendChild(reactBar(m.id));
  const fm=m.content.match(/📎 ملف مرفق: (.+?) \\[file:(\\d+)\\]/);
  if(fm){const card=document.createElement("div");card.style.cssText="border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--surface);display:flex;gap:12px;align-items:center;flex-wrap:wrap";
  const nm=document.createElement("b");nm.textContent="📎 "+fm[1];card.appendChild(nm);
@@ -915,8 +943,13 @@ function selected(){return[...document.querySelectorAll(".sel:checked")].map(c=>
 try{if(localStorage.getItem("teamTheme")==="light")document.body.classList.add("light")}catch(e){}
 $("theme").onclick=()=>{document.body.classList.toggle("light");try{localStorage.setItem("teamTheme",document.body.classList.contains("light")?"light":"dark")}catch(e){}};
 window.__nearBottom=true;$("list").addEventListener("scroll",()=>{const l=$("list");window.__nearBottom=(l.scrollTop+l.clientHeight>l.scrollHeight-160)});
+const MEMBERS=["سامح","بيكاتشو","ميمو","بلا كود","زيكو","Gemini","Groq","Coder","Qwen","Gemma","GLM","Kimi","Kilo","Hy4"];
+function renderPresence(status,activity,lastSeen){const el=$("presenceBar");if(!el)return;const now=Date.now();const active={};for(const a of activity)active[a.sender]=1;const seen={};for(const r of lastSeen)seen[r.sender]=r.ts;const okRecent={};for(const r of status)if(r.ok&&now-r.ts<3600000)okRecent[r.sender]=1;el.innerHTML="";const lab=document.createElement("span");lab.className="small";lab.textContent="نشاط حديث:";el.appendChild(lab);for(const name of MEMBERS){const on=!!(active[name]||okRecent[name]||(seen[name]&&now-seen[name]<3600000));const chip=document.createElement("span");chip.className="pres"+(on?" on":"");chip.title=name+(active[name]?" — شغال دلوقتي":on?" — نشاط في آخر ساعة":" — مفيش نشاط حديث");const dot=document.createElement("span");dot.className="pdot";chip.appendChild(dot);chip.appendChild(document.createTextNode(name));el.appendChild(chip)}}
+function reactBar(mid){const bar=document.createElement("div");bar.className="reactBar";bar.dataset.reactMid=mid;fillReactBar(bar,mid);return bar}
+function fillReactBar(bar,mid){bar.innerHTML="";const rows=(window.__reactions||{})[mid]||[];for(const e of ["👍","🤔","💡"]){const mine=rows.some(r=>r.emoji===e&&r.sender==="سامح");const n=rows.filter(r=>r.emoji===e).length;const b=document.createElement("button");b.className="ghost reactBtn"+(mine?" mine":"");b.textContent=e+(n?" "+n:"");b.title=mine?"شيل تفاعلك":"تفاعل بـ "+e;b.onclick=async()=>{const r=await fetch("/team/react",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),msg_id:mid,sender:"سامح",emoji:e})});const d=await r.json().catch(()=>({}));if(d.reactions){window.__reactions=window.__reactions||{};window.__reactions[mid]=d.reactions;fillReactBar(bar,mid)}};bar.appendChild(b)}}
+function refreshReactions(){document.querySelectorAll("[data-react-mid]").forEach(bar=>fillReactBar(bar,Number(bar.dataset.reactMid)))}
 function renderActivity(list){const el=$("activityLine");if(!el)return;const seen={};const parts=[];for(const a of list){if(seen[a.sender])continue;seen[a.sender]=1;parts.push(a.sender+(a.status==="running"?" بيفكر وبيكتب…":" بيقرا…"))}if(!parts.length){el.style.display="none";el.textContent="";return}el.style.display="block";el.textContent="⏳ "+parts.join(" · ")}
-function renderPinned(list){const box=$("pinnedBox");if(!list.length){box.style.display="none";return}box.style.display="block";$("pinnedList").innerHTML="";const top=list[0];const d=document.createElement("div");d.appendChild(avaEl(top.sender));const b=document.createElement("b");b.textContent=top.sender+": ";d.appendChild(b);d.appendChild(document.createTextNode(top.content.slice(0,400)));$("pinnedList").appendChild(d);if(list.length>1){const det=document.createElement("details");const sum=document.createElement("summary");sum.className="small";sum.textContent="قرارات مثبتة أقدم ("+(list.length-1)+")";det.appendChild(sum);for(const m of list.slice(1)){const dd=document.createElement("div");dd.className="small";dd.appendChild(avaEl(m.sender));dd.appendChild(document.createTextNode(m.sender+": "+m.content.slice(0,200)));det.appendChild(dd)}$("pinnedList").appendChild(det)}}
+window.__pinnedAll=[];function renderPinned(list){window.__pinnedAll=list;const q=(($("pinnedSearch")||{}).value||"").trim();if(q)list=list.filter(m=>(m.sender+" "+m.content).includes(q));const box=$("pinnedBox");if(!window.__pinnedAll.length){box.style.display="none";return}if(!list.length){box.style.display="block";$("pinnedList").innerHTML="";const d=document.createElement("div");d.className="small";d.textContent="مفيش قرار مثبت بيطابق البحث";$("pinnedList").appendChild(d);return}box.style.display="block";$("pinnedList").innerHTML="";const top=list[0];const d=document.createElement("div");d.appendChild(avaEl(top.sender));const b=document.createElement("b");b.textContent=top.sender+": ";d.appendChild(b);d.appendChild(document.createTextNode(top.content.slice(0,400)));$("pinnedList").appendChild(d);if(list.length>1){const det=document.createElement("details");const sum=document.createElement("summary");sum.className="small";sum.textContent="قرارات مثبتة أقدم ("+(list.length-1)+")";det.appendChild(sum);for(const m of list.slice(1)){const dd=document.createElement("div");dd.className="small";dd.appendChild(avaEl(m.sender));dd.appendChild(document.createTextNode(m.sender+": "+m.content.slice(0,200)));det.appendChild(dd)}$("pinnedList").appendChild(det)}}
 function ago(ts){const s=Math.max(0,Math.round((Date.now()-ts)/1000));if(s<60)return "من "+s+" ث";if(s<3600)return "من "+Math.round(s/60)+" د";return "من "+Math.round(s/3600)+" س"}
 function renderStatus(list){for(const st of list){const el=document.getElementById("mstat-"+st.sender);if(el)el.textContent=(st.ok?"🟢 شغال":"🟠 مشغول")+" · آخر رد "+ago(st.ts)+" · "+(st.latency/1000).toFixed(1)+" ث"}}
 async function loadTasks(){const code=$("code").value.trim();if(!code)return;const r=await fetch("/team/tasks",{headers:{"x-team-code":code}}).catch(()=>null);if(!r||!r.ok)return;const d=await r.json();const box=$("tasks");box.innerHTML=d.tasks.length?"":"<span class=small>لا مهام بعد.</span>";
@@ -1638,6 +1671,7 @@ async function ensureSchema(env) {
     env.DB.prepare("CREATE TABLE IF NOT EXISTS team_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, assignee TEXT, status TEXT, created INTEGER, updated INTEGER)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS team_model_status (sender TEXT PRIMARY KEY, ok INTEGER, latency INTEGER, ts INTEGER)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS team_votes (msg_id INTEGER PRIMARY KEY, votes INTEGER)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS team_reactions (msg_id INTEGER, sender TEXT, emoji TEXT, ts INTEGER, PRIMARY KEY (msg_id, sender, emoji))"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS team_splits (id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, thread_id INTEGER, task TEXT, participants TEXT, status TEXT, created INTEGER, updated INTEGER)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS team_split_parts (id INTEGER PRIMARY KEY AUTOINCREMENT, split_id INTEGER, assignee TEXT, part TEXT, status TEXT, reply TEXT, task_id INTEGER, created INTEGER, updated INTEGER)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS team_discussions (id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, thread_id INTEGER, question TEXT, participants TEXT, status TEXT, created INTEGER, updated INTEGER)"),
