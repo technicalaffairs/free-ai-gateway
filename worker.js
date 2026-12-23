@@ -14,6 +14,7 @@
 //   NVIDIA_KEY      -> build.nvidia.com
 //   SEARCH_KEY      -> optional Tavily key for web search (keyless fallback exists)
 //   TELEGRAM_BOT_TOKEN -> optional; Bala Code Telegram bot (@balacode_sameh_bot)
+//   APMIX_KEY       -> apmix.ai (Hy4 Flash Free, 5M free tokens at 0.1x)
 // Any provider whose key is missing is skipped automatically.
 
 // ---------------------------------------------------------------------------
@@ -39,12 +40,13 @@ const PROVIDERS = [
   { id: "or-nem-vl",   type: "openai", url: "https://openrouter.ai/api/v1/chat/completions",                           key: "OPENROUTER_KEY", model: "nvidia/nemotron-3.5-super-vl:free", tasks: ["vision", "chat"],  dailyLimit: 50 },
   { id: "gemini-36",   type: "openai", url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", key: "GEMINI_KEY",     model: "gemini-3.6-flash",             tasks: ["chat", "code", "vision"], dailyLimit: 500 },
   { id: "groq-20b",    type: "openai", url: "https://api.groq.com/openai/v1/chat/completions",                         key: "GROQ_KEY",       model: "openai/gpt-oss-20b",           tasks: ["chat"],                 dailyLimit: 1000 },
+  { id: "hy4",         type: "openai", url: "https://api.apmix.ai/v1/chat/completions",                                key: "APMIX_KEY",      model: "hy4-flash-free",               tasks: ["chat", "code"],         dailyLimit: 2000, maxTokens: 4096, timeoutMs: 60000 },
 ];
 
 // Order tried for each task (first = preferred).
 const ROUTES = {
-  chat:   ["gemini-4", "groq", "groq-qwen", "gemini-36", "gemini-lite", "gemma", "groq-20b", "cf-gemma", "nvidia", "kilo", "or-gemma", "or-glm", "cf-kimi"],
-  code:   ["or-coder", "or-glm", "kilo", "gemini-4", "gemini-flash", "gemini-36", "groq", "groq-qwen", "cf-coder", "nvidia", "cf-kimi"],
+  chat:   ["gemini-4", "groq", "groq-qwen", "gemini-36", "gemini-lite", "gemma", "groq-20b", "cf-gemma", "nvidia", "kilo", "or-gemma", "or-glm", "cf-kimi", "hy4"],
+  code:   ["or-coder", "or-glm", "kilo", "gemini-4", "gemini-flash", "gemini-36", "groq", "groq-qwen", "cf-coder", "nvidia", "cf-kimi", "hy4"],
   vision: ["gemini-lite", "gemini-flash", "gemini-36", "or-nem-vl", "groq-qwen", "or-gemma", "cf-gemma"],
 };
 
@@ -158,6 +160,7 @@ const TEAM_ROLES = {
   "GLM": "نموذج مشارك — ناديه بـ @GLM",
   "Kimi": "نموذج مشارك — ناديه بـ @Kimi",
   "Kilo": "نموذج مشارك — ناديه بـ @Kilo",
+  "Hy4": "نصوص طويلة وتحليل عميق — ناديه بـ @Hy4",
 };
 const TEAM_BOTS = ["بيكاتشو", "ميمو", "زيكو"];
 // Gateway models as independent room members: reply only when سامح/بيكاتشو mention them.
@@ -170,6 +173,7 @@ const TEAM_MODELS = [
   { sender: "GLM", provider: "or-glm", mention: /@glm|\bglm\b/i },
   { sender: "Kimi", provider: "cf-kimi", mention: /@kimi|كيمي|\bkimi\b/i },
   { sender: "Kilo", provider: "kilo", mention: /@kilo|\bkilo\b/i },
+  { sender: "Hy4", provider: "hy4", mention: /@hy4|هاي\s?فور|\bhy4\b/i },
 ];
 async function teamAuthed(request, body) {
   const code = request.headers.get("x-team-code") || (body && body.code) || "";
@@ -244,7 +248,7 @@ async function teamPost(request, env, ctx) {
   // Discussion is the default/normal mode, but naming ONE model with @Tag
   // means talk to it directly — no rounds. Unchecking everyone also sends
   // a plain message (empty discussion list falls through to normal flow).
-  const atMentions = content.match(/@(gemini|groq|coder|qwen|gemma|glm|kimi|kilo)\b/gi) || [];
+  const atMentions = content.match(/@(gemini|groq|coder|qwen|gemma|glm|kimi|kilo|hy4)\b/gi) || [];
   const isDisc = discList.length >= 1 && canLead && atMentions.length !== 1;
   const isSplit = !isDisc && splitList.length >= 1 && canLead;
   const isMeeting = !isDisc && !isSplit && meetingList.length >= 1 && canLead;
@@ -377,6 +381,7 @@ const TEAM_FALLBACKS = {
   "GLM": ["or-glm", "kilo", "groq", "gemini-lite"],
   "Kimi": ["cf-kimi", "kilo", "groq", "gemma"],
   "Kilo": ["kilo", "groq", "gemma", "gemini-lite"],
+  "Hy4": ["hy4", "groq", "gemini-lite", "gemma"],
   "بلا كود": ["groq", "gemini-36", "gemini-lite", "gemma"],
 };
 async function teamGenerateReply(env, ctx, requestUrl, job) {
@@ -781,7 +786,7 @@ main{display:flex;flex-direction:column;height:calc(100dvh - 32px);min-height:0}
 <div class="row"><button id="theme" class="ghost">نهاري / ليلي</button></div>
 <h2 style="text-align:right">لوحة المهام</h2>
 <div class="row"><input id="taskTitle" placeholder="مهمة جديدة…" style="flex:1;min-width:0"></div>
-<div class="row"><select id="taskAssignee"><option>بيكاتشو</option><option>ميمو</option><option>بلا كود</option><option>زيكو</option><option>Gemini</option><option>Groq</option><option>Coder</option><option>Qwen</option><option>Gemma</option><option>GLM</option><option>Kimi</option><option>Kilo</option></select><button id="taskAdd" class="ghost">أضف مهمة</button></div>
+<div class="row"><select id="taskAssignee"><option>بيكاتشو</option><option>ميمو</option><option>بلا كود</option><option>زيكو</option><option>Gemini</option><option>Groq</option><option>Coder</option><option>Qwen</option><option>Gemma</option><option>GLM</option><option>Kimi</option><option>Kilo</option><option>Hy4</option></select><button id="taskAdd" class="ghost">أضف مهمة</button></div>
 <div id="tasks"></div>
 <h2 style="text-align:right">حالة السوشيال والجروبات</h2><div class="bar" id="social"></div>
 <div class="row"><button id="addSocial" class="ghost">أضف بطاقة حالة</button></div>
@@ -831,7 +836,7 @@ async function loadNow(){const code=$("code").value.trim();if(!code)return;try{l
  if(["بيكاتشو","ميمو","زيكو"].includes(m.sender)){const wait=document.querySelector('[data-wait="'+m.sender+'"]');if(wait){wait.querySelector(".small").textContent="رد "+m.sender;wait.querySelector(".waitBody").textContent=m.content;wait.dataset.mid=m.id;wait.appendChild(replyBtn(m));delete wait.dataset.wait;continue}}
  if(m.meeting===5||m.meeting===9){const div=document.createElement("div");div.className="msg";div.dataset.mid=m.id;div.style.borderColor="var(--accent)";div.appendChild(avaEl(m.sender));const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";div.appendChild(who);div.appendChild(replyBtn(m));const seg=m.content.split(m.meeting===9?"\\n\\n— ردود النقاش —\\n":"\\n\\n— الأجزاء —\\n");const main=document.createElement("div");main.style.whiteSpace="pre-wrap";main.textContent=seg[0];div.appendChild(main);if(seg[1]){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent="الأجزاء الأصلية (دوس للعرض)";det.appendChild(sum);const pb=document.createElement("div");pb.style.whiteSpace="pre-wrap";pb.textContent=seg[1];det.appendChild(pb);div.appendChild(det)}$("list").appendChild(div);continue}
  const div=document.createElement("div");div.className="msg";div.dataset.mid=m.id;
- const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(avaEl(m.sender));div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";who.style.color={"سامح":"#FF7A1A","بيكاتشو":"#FFD60A","ميمو":"#4CC9F0","بلا كود":"#80ED99","زيكو":"#F72585","Gemini":"#4285F4","Groq":"#F55036","Coder":"#76B900","Qwen":"#615CED","Gemma":"#34A853","GLM":"#7C3AED","Kimi":"#111827","Kilo":"#F97316"}[m.sender]||"inherit";div.appendChild(who);const pb=document.createElement("button");pb.className="ghost pinBtn";pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";pb.onclick=async()=>{await fetch("/team/pin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),id:m.id,pinned:m.pinned?0:1,thread_id:curThread})});m.pinned=m.pinned?0:1;pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";load()};div.appendChild(pb);div.appendChild(replyBtn(m));const qb=quoteBlock(m);if(qb)div.appendChild(qb);
+ const cb=document.createElement("input");cb.type="checkbox";cb.className="sel";cb.dataset.text=m.sender+": "+m.content;div.appendChild(avaEl(m.sender));div.appendChild(cb);const who=document.createElement("span");who.className="who";who.textContent=m.sender+": ";who.style.color={"سامح":"#FF7A1A","بيكاتشو":"#FFD60A","ميمو":"#4CC9F0","بلا كود":"#80ED99","زيكو":"#F72585","Gemini":"#4285F4","Groq":"#F55036","Coder":"#76B900","Qwen":"#615CED","Gemma":"#34A853","GLM":"#7C3AED","Kimi":"#111827","Kilo":"#F97316","Hy4":"#0EA5E9"}[m.sender]||"inherit";div.appendChild(who);const pb=document.createElement("button");pb.className="ghost pinBtn";pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";pb.onclick=async()=>{await fetch("/team/pin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),id:m.id,pinned:m.pinned?0:1,thread_id:curThread})});m.pinned=m.pinned?0:1;pb.textContent=m.pinned?"إلغاء تثبيت":"📌 تثبيت";load()};div.appendChild(pb);div.appendChild(replyBtn(m));const qb=quoteBlock(m);if(qb)div.appendChild(qb);
  const fm=m.content.match(/📎 ملف مرفق: (.+?) \\[file:(\\d+)\\]/);
  if(fm){const card=document.createElement("div");card.style.cssText="border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--surface);display:flex;gap:12px;align-items:center;flex-wrap:wrap";
  const nm=document.createElement("b");nm.textContent="📎 "+fm[1];card.appendChild(nm);
@@ -906,7 +911,7 @@ $("searchBtn").onclick=async()=>{const q=$("search").value.trim();if(!q)return;c
  for(const m of d.messages){const dv=document.createElement("div");dv.className="msg";dv.appendChild(avaEl(m.sender));dv.appendChild(document.createTextNode(m.sender+": "+m.content.slice(0,400)));dv.appendChild(replyBtn(m));box.appendChild(dv)}};
 $("searchClear").onclick=()=>{$("search").value="";$("searchResults").innerHTML=""};
 function buildSel(cls,boxId,key){let saved=null;try{const v=JSON.parse(localStorage.getItem(key));if(Array.isArray(v))saved=v}catch(e){}
- for(const n of ["بيكاتشو","ميمو","زيكو","Groq","Qwen","Gemini","Coder","Gemma","GLM","Kimi","Kilo","بلا كود"]){const l=document.createElement("label");l.style.marginInlineEnd="8px";const c=document.createElement("input");c.type="checkbox";c.className=cls;c.value=n;c.checked=saved?saved.includes(n):true;c.onchange=()=>{try{localStorage.setItem(key,JSON.stringify([...document.querySelectorAll("."+cls+":checked")].map(x=>x.value)))}catch(e){}};l.appendChild(c);l.appendChild(document.createTextNode(" "+(["بيكاتشو","ميمو","زيكو","بلا كود"].includes(n)?n:"@"+n)));$(boxId).appendChild(l)}}
+ for(const n of ["بيكاتشو","ميمو","زيكو","Groq","Qwen","Gemini","Coder","Gemma","GLM","Kimi","Kilo","Hy4","بلا كود"]){const l=document.createElement("label");l.style.marginInlineEnd="8px";const c=document.createElement("input");c.type="checkbox";c.className=cls;c.value=n;c.checked=saved?saved.includes(n):true;c.onchange=()=>{try{localStorage.setItem(key,JSON.stringify([...document.querySelectorAll("."+cls+":checked")].map(x=>x.value)))}catch(e){}};l.appendChild(c);l.appendChild(document.createTextNode(" "+(["بيكاتشو","ميمو","زيكو","بلا كود"].includes(n)?n:"@"+n)));$(boxId).appendChild(l)}}
 buildSel("meetSel","meetingModels","teamMeetSel");buildSel("splitSel","splitModels","teamSplitSel");buildSel("discSel","discModels","teamDiscSel");
 let curMode="disc";let partCollapsed=false;try{partCollapsed=localStorage.getItem("teamPartCollapsed")==="1"}catch(e){}
 function applyPartRows(){$("meetingRow").style.display=(curMode==="meeting"&&!partCollapsed)?"flex":"none";$("splitRow").style.display=(curMode==="split"&&!partCollapsed)?"flex":"none";$("discRow").style.display=(curMode==="disc"&&!partCollapsed)?"flex":"none";$("partToggle").textContent=(partCollapsed?"▸":"▾")+" المشاركين";const ML={disc:"💬 نقاش (العادي)",meeting:"اجتماع",split:"🧩 مهمة مقسمة"};$("modeDisc").textContent=ML.disc+(curMode==="disc"?(partCollapsed?" ▸":" ▾"):"");$("modeMeeting").textContent=ML.meeting+(curMode==="meeting"?(partCollapsed?" ▸":" ▾"):"");$("modeSplit").textContent=ML.split+(curMode==="split"?(partCollapsed?" ▸":" ▾"):"")}
