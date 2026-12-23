@@ -397,7 +397,7 @@ async function teamGenerateReply(env, ctx, requestUrl, job) {
   // busy note. Fast providers first, 7s cap each, 4 tries inside the race.
   const payload = { session: "team-room-" + (job.thread_id || 1) + "-" + job.msg_id + (isBala ? "" : "-" + job.sender),
     route: TEAM_FALLBACKS[job.sender] || [job.provider].filter(Boolean),
-    providerTimeoutMs: 7000, max_tokens: 1024,
+    providerTimeoutMs: job.sender === "Hy4" ? 25000 : 7000, max_tokens: job.sender === "Hy4" ? 4096 : 1024,
     messages: [
     { role: "system", content: system },
     { role: "user", content: "محادثة غرفة الفريق:\n" + transcript + "\n\nردك كـ" + (isBala ? "بوت بلا كود" : job.sender) + ":" },
