@@ -228,11 +228,12 @@ async function teamList(request, env, url, ctx) {
   if (ctx && ctx.waitUntil) ctx.waitUntil(teamProcessPending(env, ctx, request.url).catch(() => {}));
   const after = Number(url.searchParams.get("after") || 0);
   const threadId = await teamThreadId(env, url.searchParams.get("thread"));
-  const { results } = await env.DB.prepare("SELECT m.id, m.sender, m.content, m.ts, m.pinned, m.reply_to, m.meeting, m.thread_id, m.quote_to, q.sender AS q_sender, substr(q.content, 1, 300) AS q_content FROM team_messages m LEFT JOIN team_messages q ON q.id = m.quote_to WHERE m.id > ? AND COALESCE(m.thread_id, 1) = ? ORDER BY m.id ASC LIMIT 200").bind(after, threadId).all();
-  const pinned = (await env.DB.prepare("SELECT id, sender, content, ts FROM team_messages WHERE pinned = 1 AND COALESCE(thread_id, 1) = ? ORDER BY id DESC LIMIT 20").bind(threadId).all()).results;
+  const { results } = await env.DB.prepare("SELECT m.id, m.sender, m.content, m.ts, m.pinned, m.reply_to, m.meeting, m.thread_id, m.quote_to, q.sender AS q_sender, substr(q.content, 1, 300) AS q_content FROM team_messages m LEFT JOIN team_messages q ON q.id = m.quote_to WHERE m.thread_id = ? AND m.id > ? ORDER BY m.id ASC LIMIT 200").bind(threadId, after).all();
+  if (url.searchParams.get("light") === "1") return json({ messages: results, thread_id: threadId });
+  const pinned = (await env.DB.prepare("SELECT id, sender, content, ts FROM team_messages WHERE thread_id = ? AND pinned = 1 ORDER BY id DESC LIMIT 20").bind(threadId).all()).results;
   const status = (await env.DB.prepare("SELECT sender, ok, latency, ts FROM team_model_status").all()).results;
   const votes = (await env.DB.prepare("SELECT msg_id, votes FROM team_votes").all()).results;
-  const activity = (await env.DB.prepare("SELECT sender, status, ts FROM team_pending WHERE COALESCE(thread_id, 1) = ? ORDER BY id ASC LIMIT 20").bind(threadId).all().catch(() => ({ results: [] }))).results;
+  const activity = (await env.DB.prepare("SELECT sender, status, ts FROM team_pending WHERE thread_id = ? ORDER BY id ASC LIMIT 20").bind(threadId).all().catch(() => ({ results: [] }))).results;
   const reactions = (await env.DB.prepare("SELECT msg_id, sender, emoji FROM team_reactions").all().catch(() => ({ results: [] }))).results;
   const lastSeen = (await env.DB.prepare("SELECT sender, MAX(ts) AS ts FROM team_messages GROUP BY sender").all().catch(() => ({ results: [] }))).results;
   return json({ messages: results, roles: TEAM_ROLES, pinned, status, votes, activity, reactions, lastSeen, thread_id: threadId });
@@ -1020,7 +1021,7 @@ async function loadThreads(){const code=$("code").value.trim();if(!code)return;c
  if(t.id!==1){const del=document.createElement("button");del.className="ghost";del.textContent="حذف الشات";del.onclick=async()=>{if(!confirm("حذف الشات ده وكل رسايله؟"))return;await fetch("/team/threads",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),id:t.id,delete:1})});if(curThread===t.id){curThread=1;last=0;$("list").innerHTML=""}loadThreads();load()};d2.appendChild(document.createTextNode(" "));d2.appendChild(del)}
  box.appendChild(d2)}}
 $("newThread").onclick=async()=>{const def="مهمة جديدة — "+new Date().toLocaleDateString("ar-EG");const title=prompt("اسم الشات / المهمة الجديدة",def);if(title===null)return;const r=await fetch("/team/thread",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:$("code").value.trim(),title:title.trim()||def})}).catch(()=>null);if(!r||!r.ok){$("st").textContent="ما اتعملش الشات، شيك على الكود";return}const d=await r.json();curThread=d.id;try{localStorage.setItem("teamThread",String(curThread))}catch(e){}last=0;clearReply();$("list").innerHTML="";$("searchResults").innerHTML="";window.__firstLoad=undefined;await loadThreads();load();$("text").focus()};
-for(const f of [loadThreads,load,loadTasks]){try{f()}catch(e){console.error(e)}}setInterval(()=>{try{load()}catch(e){}try{loadTasks()}catch(e){}},4000);
+for(const f of [loadThreads,load,loadTasks]){try{f()}catch(e){console.error(e)}}setInterval(()=>{if(document.hidden)return;try{load()}catch(e){}try{loadTasks()}catch(e){}},15000);document.addEventListener("visibilitychange",()=>{if(!document.hidden){try{load()}catch(e){}try{loadTasks()}catch(e){}}});
 </script></body></html>`;
 
 async function telegramSetup(request, env, url) {
@@ -1733,6 +1734,13 @@ async function ensureSchema(env) {
     "ALTER TABLE team_pending ADD COLUMN kind TEXT DEFAULT 'reply'",
     "ALTER TABLE team_pending ADD COLUMN ref_id INTEGER",
   ]) { try { await env.DB.prepare(ddl).run(); } catch (e) {} }
+  try { await env.DB.batch([
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS team_messages_thread_id ON team_messages (thread_id, id)"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS team_messages_pinned ON team_messages (thread_id, pinned, id)"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS team_messages_sender_ts ON team_messages (sender, ts)"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS team_pending_thread ON team_pending (thread_id, id)"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS team_pending_status ON team_pending (status, ts)"),
+  ]); } catch (e) {}
   await env.DB.prepare("INSERT OR IGNORE INTO team_threads (id, title, created, updated) VALUES (1, 'الشات الرئيسي', ?, ?)").bind(Date.now(), Date.now()).run().catch(() => {});
   await env.DB.prepare("UPDATE team_messages SET thread_id = 1 WHERE thread_id IS NULL").run().catch(() => {});
   schemaReady = true;
