@@ -919,7 +919,7 @@ async function loadNow(){const code=$("code").value.trim();if(!code)return;try{l
  if(rest.length>700){const det=document.createElement("details");const sum=document.createElement("summary");sum.textContent="محتوى الملف (دوس للعرض)";det.appendChild(sum);det.appendChild(document.createTextNode(rest));div.appendChild(det)}
  else if(rest)div.appendChild(document.createTextNode(rest));
  $("list").appendChild(div);continue}
- div.appendChild(clampBody(m.content));flashIn(div);dateSep(m.ts);$("list").appendChild(div);if(m.meeting===1||m.meeting===3||m.meeting===7){const g=document.createElement("div");g.className="meetGrid";g.id="meet-"+m.id;$("list").appendChild(g)}}if(window.__firstLoad===undefined||window.__nearBottom)$("list").scrollTop=$("list").scrollHeight;window.__firstLoad=false}
+ div.appendChild(clampBody(m.content));flashIn(div);dateSep(m.ts);$("list").appendChild(div);if(m.meeting===1||m.meeting===3||m.meeting===7){const g=document.createElement("div");g.className="meetGrid";g.id="meet-"+m.id;$("list").appendChild(g)}}if(window.__firstLoad===undefined||window.__nearBottom)$("list").scrollTop=$("list").scrollHeight;window.__firstLoad=false;if(d.messages.length>=200)load()}
 const PLAT=[["Muse AI","https://claude.ai"],["بلا كود","/"],["Instinct","#"],["Cue","#"],["Gemini","https://gemini.google.com"],["Hark","#"]];
 
 const ONLINE=[["gemini-4-hydrogen","Google Gemini"],["openai/gpt-oss-120b","Groq"],["qwen/qwen3.8-27b","Groq"],["gemini-3.6-flash","Google Gemini"],["gemma-4-31b-it","Google Gemma"],["z-ai/glm-5.3:free","OpenRouter"],["nvidia/nemotron-3-ultra-550b-a55b:free","OpenRouter"]];
